@@ -54,8 +54,13 @@ def test_default_app_cmd_resolves_against_workdir_not_cwd():
     assert cmd[-1] == "app_stage2.py", cmd
 
 
+def _fresh(name: str) -> Path:
+    # new-app refuses non-empty dirs, so use a fresh path each run.
+    return _mkdir(name) / "app"
+
+
 def test_new_app_single_stage_scaffold():
-    d = _REPO_TMP / "scaf_single"
+    d = _fresh("scaf_single")
     args = cli.build_parser().parse_args(
         ["new-app", "single", "--dir", str(d), "--stages", "1"]
     )
@@ -73,7 +78,7 @@ def test_new_app_single_stage_scaffold():
 
 
 def test_new_app_two_stage_scaffold_validates_and_wires():
-    d = _REPO_TMP / "scaf_two"
+    d = _fresh("scaf_two")
     args = cli.build_parser().parse_args(
         ["new-app", "twostage", "--dir", str(d), "--stages", "2"]
     )
@@ -95,7 +100,7 @@ def test_new_app_refuses_nonempty_dir():
 
 
 def test_validate_command_ok(capsys=None):
-    d = _REPO_TMP / "validate_ok"
+    d = _fresh("validate_ok")
     a = cli.build_parser().parse_args(
         ["new-app", "v", "--dir", str(d), "--stages", "2"]
     )

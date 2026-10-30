@@ -73,6 +73,39 @@ def _coerce_scalar(value: str) -> Any:
     return v
 
 
+def _split_flow(body: str) -> list[str]:
+    """Split a flow collection body on top-level commas."""
+    parts, depth, cur = [], 0, []
+    for ch in body:
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+def _parse_value(value: str) -> Any:
+    """Parse a scalar or a flow collection (``{a: 1, b: c}`` / ``[1, 2]``)."""
+    v = value.strip()
+    if len(v) >= 2 and v[0] == "{" and v[-1] == "}":
+        out: dict = {}
+        for item in _split_flow(v[1:-1]):
+            k, _, val = item.partition(":")
+            if k.strip():
+                out[k.strip()] = _parse_value(val)
+        return out
+    if len(v) >= 2 and v[0] == "[" and v[-1] == "]":
+        return [_parse_value(item) for item in _split_flow(v[1:-1])]
+    return _coerce_scalar(v)
+
+
 def _fallback_parse(text: str) -> dict:  # pragma: no cover - simple indent parser
     """Minimal YAML subset parser used only when PyYAML is unavailable.
 
@@ -104,7 +137,7 @@ def _fallback_parse(text: str) -> dict:  # pragma: no cover - simple indent pars
                 kv = body[2:]
                 if ":" in kv:
                     k, v = kv.split(":", 1)
-                    item[k.strip()] = _coerce_scalar(v) if v.strip() else {}
+                    item[k.strip()] = _parse_value(v) if v.strip() else {}
             continue
 
         # Pop to parent by indent
@@ -125,7 +158,7 @@ def _fallback_parse(text: str) -> dict:  # pragma: no cover - simple indent pars
                 parent[key] = cur_list
                 cur_list_indent = indent
         else:
-            parent[key] = _coerce_scalar(val)
+            parent[key] = _parse_value(val)
     return root
 
 
