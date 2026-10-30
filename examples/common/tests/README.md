@@ -25,12 +25,19 @@ python -m pytest examples/common/tests -q
 | Module | Covers |
 |---|---|
 | `test_config.py` | `pipeline.yaml` reader + wiring validator: field parsing, broken-wiring rejection, duplicate/missing stages, terminal `forward_eos` warning, missing file. |
+| `test_schema.py` | `validate` against `schema/pipeline.schema.json`: errors point at the key, typo suggestions, repo configs pass, and every key the C++ runtime reads is in the schema. |
+| `test_lint.py` | `lint` rules D001–D007 on small generated apps, no false positives on guarded code, no new errors in the repo examples. |
+| `test_sink_oracle.py` | `Sink` gives the same result in order, shuffled, duplicated, and from several threads; `oracle` modes and CLI. |
 | `test_publisher.py` | Shared publish loop: frame count + EOS marker, metrics-file output, retry on a real NATS `APIError` (skipped if `nats-py` absent), socket wire format `[len][bytes]`. |
 | `test_cli.py` | Launcher logic: per-stage command resolution (stage2 → `app_stage2.py`, resolved against the stage workdir), `new-app` scaffolder (single/multi-stage, refuses non-empty dir), `validate` accept/reject. |
 | `test_examples_import.py` | Smoke-imports the example publishers with heavy deps stubbed; asserts each example's `load_publish_config` return arity matches how the publishers unpack it (guards against integration drift like the TomoGAN 2-tuple bug). |
 | `test_reconstruction_accuracy.py` | Confirms reconstruction correctness under the refactored multi-threaded runtime: PtychoNN wire round-trip, and PtychoNN/TomoGAN output is identical whether batches arrive in order, shuffled, or concurrently from 8 threads (order independence via runtime-assigned `base_index`). Needs numpy. |
 
 ## Notes
+
+- `run_tests.py` isolates modules: stub modules a test installs into
+  `sys.modules` (e.g. the fake `numpy` in `test_examples_import.py`) are
+  removed or restored before the next module runs.
 
 - Scratch files are written under the repo's git-ignored `.scratch/` directory,
   never system temp (see the repo `AGENTS.md` filesystem rule).

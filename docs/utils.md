@@ -10,8 +10,11 @@ experiments — those use the manual flow (see
 
 It can:
 
-- **validate** a `pipeline.yaml` (checks stage wiring, EOS forwarding, required
-  fields);
+- **validate** a `pipeline.yaml` against `schema/pipeline.schema.json` and
+  check stage wiring (`--json` for a machine-readable report; `schema` prints
+  the schema);
+- **lint** an app and compare its output to a reference with **oracle**
+  (see [Checking an app](checking-apps.md));
 - **scaffold** a new app (`pipeline.yaml` + `app.py`, plus `app_stageN.py` for
   extra stages);
 - **run** a pipeline: launch every stage with the correct `DRAVA_STAGE_NAME`

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/anlsys/drava/schema/pipeline.schema.json",
+  "title": "Drava pipeline.yaml",
+  "description": "Configuration for a Drava streaming pipeline. Each stage process reads this file via DRAVA_STAGE_CONFIG and selects its own entry via DRAVA_STAGE_NAME. Keys mirror what src/drava_internal.cc (runtime) and examples/common/drava_common (publishers, harness) read. Unknown keys are tolerated for forward compatibility but reported as warnings.",
+  "type": "object",
+  "required": ["stages"],
+  "additionalProperties": true,
+  "properties": {
+    "pipeline": {
+      "type": "object",
+      "description": "Pipeline metadata.",
+      "additionalProperties": true,
+      "properties": {
+        "name": {"type": "string", "description": "Human-readable pipeline name."}
+      }
+    },
+    "transport": {
+      "type": "object",
+      "description": "Transport shared by all stages.",
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["nats", "socket"],
+          "default": "socket",
+          "description": "nats = NATS JetStream (multi-stage, durable, at-least-once). socket = Unix socket ingress / FIFO egress."
+        },
+        "nats_url": {
+          "type": "string",
+          "default": "nats://127.0.0.1:4222",
+          "description": "NATS server URL (nats transport only). Publishers may override with NATS_URL."
+        }
+      }
+    },
+    "publisher": {
+      "type": "object",
+      "description": "Read by publishers (drava_common.load_publish_config), not by the runtime. Env vars DRAVA_PUBLISH_* take precedence.",
+      "additionalProperties": true,
+      "properties": {
+        "synthetic": {"type": "boolean", "default": false, "description": "Publish generated frames instead of a dataset."},
+        "num_frames": {"type": "integer", "minimum": 1, "description": "Frames to publish before the EOS marker."},
+        "rate_hz": {"type": "number", "minimum": 0, "default": 0, "description": "Publish rate; 0 = as fast as possible."}
+      }
+    },
+    "benchmark": {
+      "type": "object",
+      "description": "Read by benchmark harnesses, not by the runtime.",
+      "additionalProperties": true,
+      "properties": {
+        "app_timeout_s": {"type": "number", "minimum": 0, "description": "Max seconds to wait for the pipeline to finish."}
+      }
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Stages in dataflow order. For nats, stage N egress stream/subject must equal stage N+1 ingress stream/subject.",
+      "items": {"$ref": "#/$defs/stage"}
+    }
+  },
+  "$defs": {
+    "stage": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": true,
+      "properties": {
+        "name": {"type": "string", "description": "Stage name; matched against DRAVA_STAGE_NAME."},
+        "runtime": {
+          "type": "object",
+          "description": "Runtime knobs. Tune these here, never in code.",
+          "additionalProperties": true,
+          "properties": {
+            "threads": {"type": "integer", "minimum": 1, "default": 4, "description": "Worker threads (thread 0 is the I/O loop)."},
+            "callback_batch": {"type": "integer", "minimum": 1, "default": 128, "description": "Frames per callback invocation (microbatch flush threshold)."},
+            "callback_flush_timeout_ms": {"type": "integer", "minimum": 0, "default": 0, "description": "Flush a partial batch after this many ms; 0 = only on size or EOS."},
+            "callback_serialize": {"type": "boolean", "default": true, "description": "true = callbacks run one at a time (global mutex); false = parallel on the worker pool."},
+            "nats_async_drain_timeout_ms": {"type": "integer", "minimum": 0, "default": 30000, "description": "Max ms to drain async NATS publishes at shutdown."}
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "description": "Where the stage reads frames from.",
+          "additionalProperties": true,
+          "properties": {
+            "stream": {"type": "string", "default": "FRAMES", "description": "JetStream stream (nats)."},
+            "subject": {"type": "string", "default": "frames.raw", "description": "Subject to consume (nats)."},
+            "durable": {"type": "string", "default": "drava_consumer", "description": "Durable consumer name (nats). Use a unique name per stage."},
+            "socket_path": {"type": "string", "default": "/tmp/accel_2048.sock", "description": "Unix socket path (socket)."},
+            "fetch_batch": {"type": "integer", "minimum": 1, "default": 8, "description": "Messages per JetStream fetch (nats)."},
+            "fetch_timeout_ms": {"type": "integer", "minimum": 1, "default": 1000, "description": "JetStream fetch timeout (nats)."}
+          }
+        },
+        "egress": {
+          "type": "object",
+          "description": "Where the stage publishes results.",
+          "additionalProperties": true,
+          "properties": {
+            "stream": {"type": "string", "default": "PREDICTIONS", "description": "JetStream stream (nats)."},
+            "subject": {"type": "string", "default": "frames.stage1", "description": "Subject to publish to (nats)."},
+            "output_fifo_path": {"type": "string", "default": "/tmp/drava_stage2_in", "description": "Output FIFO path (socket)."},
+            "forward_eos": {"type": "boolean", "default": true, "description": "Forward end-of-stream downstream. Set false on the terminal stage and use an on_end_of_stream hook."}
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "description": "Per-stage metrics output.",
+          "additionalProperties": true,
+          "properties": {
+            "output_path": {"type": "string", "default": "", "description": "JSONL metrics file. DRAVA_METRICS_FILE overrides."}
+          }
+        }
+      }
+    }
+  }
+}

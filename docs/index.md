@@ -18,6 +18,7 @@ build
 jlse
 examples
 new-app
+checking-apps
 configuration
 paper
 utils

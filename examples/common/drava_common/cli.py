@@ -14,7 +14,10 @@ It launches only the runtime stages. Data sources (publishers) stay separate,
 matching the runtime's design: the publisher is not the runtime.
 
 Usage:
-    drava-pipeline validate pipeline.yaml
+    drava-pipeline validate pipeline.yaml [--json]
+    drava-pipeline schema
+    drava-pipeline lint APPDIR [--json]
+    drava-pipeline oracle OUTPUTS REFERENCE [--task task.yaml] [--json]
     drava-pipeline run pipeline.yaml [--app-cmd stage1=python app.py ...]
     drava-pipeline new-app NAME [--dir DIR] [--stages N]
 
@@ -25,6 +28,7 @@ Run as a module if not installed on PATH:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -45,17 +49,79 @@ from .config import (
 # validate
 # --------------------------------------------------------------------------- #
 def cmd_validate(args) -> int:
-    try:
-        cfg = load_pipeline_config(args.config)
-        warnings = validate_pipeline(cfg)
-    except PipelineConfigError as exc:
-        print(f"INVALID: {exc}", file=sys.stderr)
+    from .schema import Issue, validate_report
+
+    report = validate_report(args.config)
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+
+    if not report["ok"]:
+        for e in report["errors"]:
+            print(f"INVALID: {Issue(**e)}", file=sys.stderr)
+        for w in report["warnings"]:
+            print(f"    {Issue(**w)}", file=sys.stderr)
         return 1
-    print(f"OK: {cfg.path} — pipeline '{cfg.name}', transport={cfg.transport_type}")
-    print(f"    stages: {' -> '.join(cfg.stage_names)}")
-    for w in warnings:
-        print(f"    warning: {w}")
+    print(
+        f"OK: {report['path']} — pipeline '{report['pipeline']}', "
+        f"transport={report['transport']}"
+    )
+    print(f"    stages: {' -> '.join(report['stages'])}")
+    for w in report["warnings"]:
+        print(f"    {Issue(**w)}")
     return 0
+
+
+# --------------------------------------------------------------------------- #
+# schema
+# --------------------------------------------------------------------------- #
+def cmd_schema(args) -> int:
+    from .schema import load_schema
+
+    print(json.dumps(load_schema(), indent=2))
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# lint / oracle
+# --------------------------------------------------------------------------- #
+def cmd_lint(args) -> int:
+    from .lint import LintIssue, lint_app
+
+    report = lint_app(args.app_dir)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"{'OK' if report['ok'] else 'FAIL'}: {report['app_dir']}")
+        for n in report["notes"]:
+            print(f"    note: {n}")
+        for i in report["issues"]:
+            print(f"    {LintIssue(**i)}")
+    return 0 if report["ok"] else 1
+
+
+def cmd_oracle(args) -> int:
+    from .config import load_yaml
+    from .oracle import compare_files
+
+    spec: dict = {}
+    if args.task:
+        spec = dict(load_yaml(args.task).get("oracle") or {})
+    for key in ("mode", "rtol", "atol", "threshold"):
+        val = getattr(args, key)
+        if val is not None:
+            spec[key] = val
+    report = compare_files(args.outputs, args.reference, spec)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"{'PASS' if report['pass'] else 'FAIL'}: mode={report['mode']}")
+        for e in report["errors"]:
+            print(f"    error: {e}")
+        for name, rec in report["per_output"].items():
+            extras = {k: v for k, v in rec.items() if k not in ("passed", "shape", "ref_shape")}
+            print(f"    {'ok ' if rec['passed'] else 'BAD'} {name}: {extras}")
+    return 0 if report["pass"] else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -411,9 +477,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="command", required=True)
 
-    v = sub.add_parser("validate", help="Validate a pipeline.yaml.")
+    v = sub.add_parser("validate", help="Validate a pipeline.yaml (schema + wiring).")
     v.add_argument("config", help="Path to pipeline.yaml")
+    v.add_argument("--json", action="store_true", help="Machine-readable report.")
     v.set_defaults(func=cmd_validate)
+
+    sc = sub.add_parser("schema", help="Print the pipeline.yaml JSON Schema.")
+    sc.set_defaults(func=cmd_schema)
+
+    li = sub.add_parser("lint", help="Static checks for an app dir (EOS, base_index, idempotency, ...).")
+    li.add_argument("app_dir", help="App directory containing pipeline.yaml")
+    li.add_argument("--json", action="store_true", help="Machine-readable report.")
+    li.set_defaults(func=cmd_lint)
+
+    orc = sub.add_parser("oracle", help="Compare outputs.npz against a reference outputs.npz.")
+    orc.add_argument("outputs", help="outputs.npz (or dir containing it) from the pipeline")
+    orc.add_argument("reference", help="reference outputs.npz (or dir) from the original code")
+    orc.add_argument("--task", default="", help="task.yaml whose 'oracle:' block is the spec")
+    orc.add_argument("--mode", default=None, choices=["exact", "allclose", "psnr", "accuracy"])
+    orc.add_argument("--rtol", type=float, default=None)
+    orc.add_argument("--atol", type=float, default=None)
+    orc.add_argument("--threshold", type=float, default=None)
+    orc.add_argument("--json", action="store_true", help="Machine-readable report.")
+    orc.set_defaults(func=cmd_oracle)
 
     r = sub.add_parser("run", help="Launch every stage of a pipeline.")
     r.add_argument("config", help="Path to pipeline.yaml")
