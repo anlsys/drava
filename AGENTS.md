@@ -29,33 +29,7 @@ build+run. Say "static-checked; needs JLSE build to verify."
 
 ---
 
-## 2. Workshop workflow (planning & session bookkeeping)
-
-Three tracking files live at repo root; keep them current.
-
-- **[STATUS.md](STATUS.md)** — single source of truth for the *active plan* and
-  the *next concrete step*. Overwrite it at the end of each session.
-- **[LOGBOOK.md](LOGBOOK.md)** — append-only dated decisions (newest first), each
-  citing the plan file it executed. Has a **Dead Ends** section.
-- **[plans/](plans/)** — one file per plan, named `YYYY-MM-DD-<slug>.md`.
-
-Rules:
-- **End of a planning session:** save the plan to `plans/YYYY-MM-DD-<slug>.md`
-  and point STATUS.md at it. Do not implement yet.
-- **End of an execution session:** append a dated entry to LOGBOOK.md citing the
-  plan, then overwrite STATUS.md with the next concrete step in that plan.
-- **Revising a plan mid-flight:** save as `...-v2.md`, update STATUS.md, leave v1
-  as history.
-- **Abandoning a plan:** add an `Abandoned: YYYY-MM-DD, reason: …` header to the
-  plan file and append a Dead Ends entry in LOGBOOK.md referencing it.
-
-The current backlog is six themes (A–F) indexed at
-[plans/2026-07-13-roadmap.md](plans/2026-07-13-roadmap.md). See
-[HANDOFF.md](HANDOFF.md) for full session context.
-
----
-
-## 3. Runtime conventions (do not regress these)
+## 2. Runtime conventions (do not regress these)
 
 - **EOS is runtime-owned.** The runtime strips the `DRAVA_EOS:` marker before the
   app callback, tracks completion with atomics, and forwards/finalizes exactly
@@ -77,14 +51,14 @@ The current backlog is six themes (A–F) indexed at
 - **`pipeline.yaml` is authoritative for the runtime.** Optional deps
   (NATS/NVML) follow the CMake auto-detect pattern (`*_ROOT` → `DRAVA_HAS_*`).
 
-Known wart (Theme A, not yet fixed): the README documents env vars
+Known wart (not yet fixed): the README documents env vars
 (`DRAVA_TRANSPORT`, `DRAVA_THREADS`) that the runtime does **not** read; config
 precedence is inconsistent (runtime→YAML wins, publishers→env wins). Don't trust
-the README config section until Theme A lands.
+the README config section until this is fixed.
 
 ---
 
-## 4. Code layout
+## 3. Code layout
 
 - `src/*.cc` — runtime: `drava.cc` (lifecycle), `drava_internal.cc` (config,
   dispatch, EOS, metrics), `transport_socket.cc`, `transport_js.cc` (NATS),
@@ -97,19 +71,28 @@ the README config section until Theme A lands.
 - `tests/` — Check-based C tests + Bats integration; `experiments/` — paper runs.
 
 Heavy Python duplication exists across `examples/*/benchmark*.py` and
-`publisher_util.py` (Theme C) — prefer a shared module over copy-paste.
+`publisher_util.py` — prefer a shared module over copy-paste.
 
 ---
 
-## 5. House rules
+## 4. House rules
 
 - Match surrounding style; a `.clang-format` exists at root (not yet CI-enforced).
 - Keep changes minimal and focused; do not commit or push unless the user asks.
-  If asked, branch first (current work branch: `feature/simplification`).
+  If asked, branch first (current work branch: `feature/agentic`).
+- Commit messages: one short line, `type(scope): what changed`, e.g.
+  `feat(common): add pipeline lint`. No body unless it is really needed.
+- Write like a person, not an AI:
+  - Docs: short and direct. Say what it does and how to use it. No filler,
+    no repeating the same point, no long intros.
+  - Code comments: almost none. Comment only *why* something non-obvious is
+    done. Docstrings are one line unless the API needs more.
 - When adding a metric/config field, follow the existing optional-and-ignored
   convention so old readers keep working.
+- Do not add plans, status/logbook files, roadmaps, or funding timelines to this
+  repo. They are kept outside it.
 
-## 6. Filesystem scope (hard rule)
+## 5. Filesystem scope (hard rule)
 
 - Work **only inside the project directory** (this repo). Do not read, write, or
   create files anywhere else — no `$HOME`, no system temp dirs like
