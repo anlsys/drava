@@ -69,6 +69,36 @@ PYTHONPATH=examples/common python -m drava_common.cli validate examples/ptychonn
 | `--dir DIR` | `new-app` | Target directory (default `examples/NAME`) |
 | `--stages N` | `new-app` | Number of stages to scaffold |
 
+## `bench`
+
+Runs a pipeline once and writes `result.json` (status, frames, loss-free,
+end-to-end time, per-stage metrics, output manifest). NATS transport only for
+now.
+
+```shell
+./drava-pipeline bench examples/ptychonn
+./drava-pipeline bench examples/ptychonn --set stages.stage1.runtime.callback_batch=512
+```
+
+It starts its own `nats-server` (store under the run dir), starts the stages
+downstream first, waits for `JetStream ready`, then runs the publisher. The run
+ends when every stage has written its EOS metrics record. Output goes to
+`APP/drava_runs/<stamp>/`: logs, metrics, `outputs/` (if the app uses `Sink`),
+and `result.json`. Exit code is 0 only if the run finished and lost no frames.
+
+To run on another machine, give an ssh host from your ssh config:
+
+```shell
+./drava-pipeline bench examples/ptychonn --executor ssh:jlse \
+    --remote-repo ~/drava --remote-setup ~/drava_env.sh
+```
+
+This copies the app and `examples/common` into the remote checkout, runs
+`bench` there, and copies the run dir back. The remote checkout must already be
+built. C++ changes are not copied, so rebuild there yourself.
+`--remote-setup` is sourced first and should load modules and the venv.
+`--no-sync` skips the copy if you keep the remote checkout up to date with git.
+
 ## Tests
 
 Pure-Python tests for the shared library and this CLI run anywhere (no runtime

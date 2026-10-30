@@ -243,6 +243,7 @@ examples/tomogan/dataset/
 # app/pub/nats logs, generated pipeline YAMLs, or .h5/.png outputs.
 bench_logs/
 bench_logs_*/
+drava_runs/
 tune_logs_*/
 tune_ytopt_*/
 experiments/results/

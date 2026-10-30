@@ -18,6 +18,7 @@ Usage:
     drava-pipeline schema
     drava-pipeline lint APPDIR [--json]
     drava-pipeline oracle OUTPUTS REFERENCE [--task task.yaml] [--json]
+    drava-pipeline bench APPDIR [--set KEY=VALUE ...] [--executor local|ssh:HOST]
     drava-pipeline run pipeline.yaml [--app-cmd stage1=python app.py ...]
     drava-pipeline new-app NAME [--dir DIR] [--stages N]
 
@@ -122,6 +123,65 @@ def cmd_oracle(args) -> int:
             extras = {k: v for k, v in rec.items() if k not in ("passed", "shape", "ref_shape")}
             print(f"    {'ok ' if rec['passed'] else 'BAD'} {name}: {extras}")
     return 0 if report["pass"] else 1
+
+
+# --------------------------------------------------------------------------- #
+# bench
+# --------------------------------------------------------------------------- #
+def _bench_forward_args(args) -> list[str]:
+    """bench flags to pass on to a remote `bench --executor local`."""
+    out: list[str] = []
+    if args.config:
+        out += ["--config", args.config]
+    if args.publisher:
+        out += ["--publisher", args.publisher]
+    for item in args.app_cmd:
+        out += ["--app-cmd", item]
+    for item in args.set:
+        out += ["--set", item]
+    if args.timeout:
+        out += ["--timeout", str(args.timeout)]
+    out += ["--ready-timeout", str(args.ready_timeout)]
+    if args.reuse_nats:
+        out.append("--reuse-nats")
+    if args.nats_command != "nats-server":
+        out += ["--nats-command", args.nats_command]
+    return out
+
+
+def cmd_bench(args) -> int:
+    from .bench import BenchError, BenchOptions, run_bench, summary
+
+    if args.executor.startswith("ssh:"):
+        from .remote import RemoteOptions, run_remote
+
+        opts = RemoteOptions(host=args.executor[4:], remote_repo=args.remote_repo,
+                             setup=args.remote_setup, sync=not args.no_sync)
+        result = run_remote(opts, Path(args.app_dir), _bench_forward_args(args))
+    elif args.executor == "local":
+        try:
+            opts = BenchOptions(
+                app_dir=Path(args.app_dir),
+                config=Path(args.config) if args.config else None,
+                publisher=args.publisher.split() if args.publisher else None,
+                app_cmds=_parse_app_cmd_overrides(args.app_cmd),
+                sets=args.set,
+                run_dir=Path(args.run_dir) if args.run_dir else None,
+                timeout_s=args.timeout,
+                ready_timeout_s=args.ready_timeout,
+                reuse_nats=args.reuse_nats,
+                nats_command=args.nats_command,
+            )
+        except BenchError as exc:
+            print(f"bench: {exc}", file=sys.stderr)
+            return 2
+        result = run_bench(opts)
+    else:
+        print(f"bench: unknown executor {args.executor!r} (use local or ssh:HOST)", file=sys.stderr)
+        return 2
+
+    print(json.dumps(result, indent=2) if args.json else summary(result))
+    return 0 if result["status"] == "ok" else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -500,6 +560,25 @@ def build_parser() -> argparse.ArgumentParser:
     orc.add_argument("--threshold", type=float, default=None)
     orc.add_argument("--json", action="store_true", help="Machine-readable report.")
     orc.set_defaults(func=cmd_oracle)
+
+    b = sub.add_parser("bench", help="Run a pipeline once and write result.json.")
+    b.add_argument("app_dir", help="App directory")
+    b.add_argument("--config", default="", help="Pipeline file (default: APP/pipeline.yaml)")
+    b.add_argument("--publisher", default="", help="Publisher command (default: publisher_jetstream.py)")
+    b.add_argument("--app-cmd", action="append", default=[], metavar="STAGE=CMD")
+    b.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="Override a config value, e.g. stages.stage1.runtime.threads=8")
+    b.add_argument("--run-dir", default="", help="Output dir (default: APP/drava_runs/<stamp>)")
+    b.add_argument("--timeout", type=float, default=None, help="Seconds to wait for EOS after start")
+    b.add_argument("--ready-timeout", type=float, default=300.0, help="Seconds to wait for stages to be ready")
+    b.add_argument("--reuse-nats", action="store_true", help="Use a running nats-server")
+    b.add_argument("--nats-command", default="nats-server")
+    b.add_argument("--executor", default="local", help="local (default) or ssh:HOST")
+    b.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
+    b.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
+    b.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")
+    b.add_argument("--json", action="store_true", help="Print result.json")
+    b.set_defaults(func=cmd_bench)
 
     r = sub.add_parser("run", help="Launch every stage of a pipeline.")
     r.add_argument("config", help="Path to pipeline.yaml")
