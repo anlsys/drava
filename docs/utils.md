@@ -99,6 +99,36 @@ built. C++ changes are not copied, so rebuild there yourself.
 `--remote-setup` is sourced first and should load modules and the venv.
 `--no-sync` skips the copy if you keep the remote checkout up to date with git.
 
+## `tune`
+
+Searches pipeline settings, one `bench` run per configuration. `ytopt`
+(Bayesian optimization, as in the paper) is the default; `random` and `grid`
+are baselines at the same budget.
+
+```shell
+./drava-pipeline tune examples/ptychonn --space examples/ptychonn/tune_space.yaml --budget 64
+./drava-pipeline tune examples/ptychonn --space examples/ptychonn/tune_space.yaml --budget 64 --policy random
+```
+
+The space file lists what to search and what to optimize:
+
+```yaml
+objective: e2e_s            # any field in result.json, e.g. metrics.stage2.stage_total_fps
+goal: min
+params:
+  stages.stage1.runtime.threads: [4, 8, 12, 16]
+  env.DRAVA_INFER_BATCH: [128, 256, 512, 1024]     # app env var
+  fetch_timeout_ms:                                # one knob, several keys
+    set: [stages.stage1.ingress.fetch_timeout_ms, stages.stage2.ingress.fetch_timeout_ms]
+    values: [100, 200, 500]
+```
+
+`examples/ptychonn/tune_space.yaml` is the paper's 7-knob space. Results go to
+`APP/drava_tune/<stamp>_<policy>/`: `evals.csv` (every run, with best-so-far),
+`summary.json` (best config, search wall time), and one `drava_runs/` dir per
+run. All `bench` flags work here too, including `--executor ssh:HOST`. ytopt
+needs `ytopt` and `ConfigSpace` installed; `random` and `grid` need nothing.
+
 ## Tests
 
 Pure-Python tests for the shared library and this CLI run anywhere (no runtime

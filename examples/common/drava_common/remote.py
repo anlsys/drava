@@ -77,8 +77,9 @@ def plan(opts: RemoteOptions, app_dir: Path, bench_args: list[str],
     return cmds, local_run, run_rel
 
 
-def run_remote(opts: RemoteOptions, app_dir: Path, bench_args: list[str]) -> dict:
-    cmds, local_run, _ = plan(opts, app_dir, bench_args)
+def run_remote(opts: RemoteOptions, app_dir: Path, bench_args: list[str],
+               stamp: Optional[str] = None) -> dict:
+    cmds, local_run, _ = plan(opts, app_dir, bench_args, stamp)
     local_run.mkdir(parents=True, exist_ok=True)
     *before, fetch = cmds
     for cmd in before[:-1]:

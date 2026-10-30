@@ -38,6 +38,7 @@ class BenchOptions:
     publisher: Optional[list[str]] = None
     app_cmds: dict[str, list[str]] = field(default_factory=dict)
     sets: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
     run_dir: Optional[Path] = None
     timeout_s: Optional[float] = None
     ready_timeout_s: float = 300.0
@@ -326,7 +327,7 @@ def run_bench(opts: BenchOptions) -> dict:
             if not _wait(lambda: _port_open(host, port) or not nats.alive(), 20) or not nats.alive():
                 raise BenchError(f"nats-server did not start:\n{nats.tail()}")
 
-        base_env = dict(os.environ)
+        base_env = dict(os.environ, **opts.env)
         base_env["DRAVA_STAGE_CONFIG"] = str(run_cfg)
         base_env["DRAVA_OUTPUT_DIR"] = str(run_dir / "outputs")
 

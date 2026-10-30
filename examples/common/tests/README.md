@@ -29,6 +29,7 @@ python -m pytest examples/common/tests -q
 | `test_lint.py` | `lint` rules D001–D007 on small generated apps, no false positives on guarded code, no new errors in the repo examples. |
 | `test_sink_oracle.py` | `Sink` gives the same result in order, shuffled, duplicated, and from several threads; `oracle` modes and CLI. |
 | `test_bench.py` | `bench` helpers: `--set` paths, run-config YAML, nats.conf rewrite, EOS record parsing, `result.json` fields, ssh command plan. Starts no processes. |
+| `test_tune.py` | `tune` space file, grid/random policies, search loop with a fake runner (best config, failures, best-so-far trace, output files). ytopt itself is only checked where it is installed. |
 | `test_publisher.py` | Shared publish loop: frame count + EOS marker, metrics-file output, retry on a real NATS `APIError` (skipped if `nats-py` absent), socket wire format `[len][bytes]`. |
 | `test_cli.py` | Launcher logic: per-stage command resolution (stage2 → `app_stage2.py`, resolved against the stage workdir), `new-app` scaffolder (single/multi-stage, refuses non-empty dir), `validate` accept/reject. |
 | `test_examples_import.py` | Smoke-imports the example publishers with heavy deps stubbed; asserts each example's `load_publish_config` return arity matches how the publishers unpack it (guards against integration drift like the TomoGAN 2-tuple bug). |

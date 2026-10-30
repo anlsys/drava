@@ -19,6 +19,7 @@ Usage:
     drava-pipeline lint APPDIR [--json]
     drava-pipeline oracle OUTPUTS REFERENCE [--task task.yaml] [--json]
     drava-pipeline bench APPDIR [--set KEY=VALUE ...] [--executor local|ssh:HOST]
+    drava-pipeline tune APPDIR --space space.yaml [--policy ytopt|random|grid] [--budget N]
     drava-pipeline run pipeline.yaml [--app-cmd stage1=python app.py ...]
     drava-pipeline new-app NAME [--dir DIR] [--stages N]
 
@@ -128,8 +129,20 @@ def cmd_oracle(args) -> int:
 # --------------------------------------------------------------------------- #
 # bench
 # --------------------------------------------------------------------------- #
-def _bench_forward_args(args) -> list[str]:
-    """bench flags to pass on to a remote `bench --executor local`."""
+def _parse_env(pairs: list[str]) -> dict[str, str]:
+    from .bench import BenchError
+
+    out = {}
+    for pair in pairs:
+        if "=" not in pair:
+            raise BenchError(f"--env expects KEY=VALUE, got {pair!r}")
+        k, v = pair.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def _bench_forward_args(args, sets=(), env=None) -> list[str]:
+    """Flags for the remote `bench --executor local`."""
     out: list[str] = []
     if args.config:
         out += ["--config", args.config]
@@ -137,8 +150,10 @@ def _bench_forward_args(args) -> list[str]:
         out += ["--publisher", args.publisher]
     for item in args.app_cmd:
         out += ["--app-cmd", item]
-    for item in args.set:
+    for item in [*args.set, *sets]:
         out += ["--set", item]
+    for k, v in {**_parse_env(args.env), **(env or {})}.items():
+        out += ["--env", f"{k}={v}"]
     if args.timeout:
         out += ["--timeout", str(args.timeout)]
     out += ["--ready-timeout", str(args.ready_timeout)]
@@ -149,39 +164,71 @@ def _bench_forward_args(args) -> list[str]:
     return out
 
 
-def cmd_bench(args) -> int:
-    from .bench import BenchError, BenchOptions, run_bench, summary
+def _make_runner(args):
+    """runner(sets, env, run_name) -> result.json dict, for the chosen executor."""
+    from .bench import RUNS_DIRNAME, BenchError, BenchOptions, run_bench
 
+    app = Path(args.app_dir)
+    base_env = _parse_env(args.env)
     if args.executor.startswith("ssh:"):
         from .remote import RemoteOptions, run_remote
 
-        opts = RemoteOptions(host=args.executor[4:], remote_repo=args.remote_repo,
-                             setup=args.remote_setup, sync=not args.no_sync)
-        result = run_remote(opts, Path(args.app_dir), _bench_forward_args(args))
-    elif args.executor == "local":
-        try:
-            opts = BenchOptions(
-                app_dir=Path(args.app_dir),
-                config=Path(args.config) if args.config else None,
-                publisher=args.publisher.split() if args.publisher else None,
-                app_cmds=_parse_app_cmd_overrides(args.app_cmd),
-                sets=args.set,
-                run_dir=Path(args.run_dir) if args.run_dir else None,
-                timeout_s=args.timeout,
-                ready_timeout_s=args.ready_timeout,
-                reuse_nats=args.reuse_nats,
-                nats_command=args.nats_command,
-            )
-        except BenchError as exc:
-            print(f"bench: {exc}", file=sys.stderr)
-            return 2
-        result = run_bench(opts)
-    else:
-        print(f"bench: unknown executor {args.executor!r} (use local or ssh:HOST)", file=sys.stderr)
-        return 2
+        ropts = RemoteOptions(host=args.executor[4:], remote_repo=args.remote_repo,
+                              setup=args.remote_setup, sync=not args.no_sync)
+        return lambda sets, env, name: run_remote(ropts, app, _bench_forward_args(args, sets, env), stamp=name)
+    if args.executor != "local":
+        raise BenchError(f"unknown executor {args.executor!r} (use local or ssh:HOST)")
 
+    def run(sets, env, name):
+        run_dir = getattr(args, "run_dir", "") or (app / RUNS_DIRNAME / name if name else None)
+        return run_bench(BenchOptions(
+            app_dir=app,
+            config=Path(args.config) if args.config else None,
+            publisher=args.publisher.split() if args.publisher else None,
+            app_cmds=_parse_app_cmd_overrides(args.app_cmd),
+            sets=[*args.set, *sets],
+            env={**base_env, **env},
+            run_dir=Path(run_dir) if run_dir else None,
+            timeout_s=args.timeout,
+            ready_timeout_s=args.ready_timeout,
+            reuse_nats=args.reuse_nats,
+            nats_command=args.nats_command,
+        ))
+    return run
+
+
+def cmd_bench(args) -> int:
+    from .bench import BenchError, summary
+
+    try:
+        result = _make_runner(args)([], {}, None)
+    except BenchError as exc:
+        print(f"bench: {exc}", file=sys.stderr)
+        return 2
     print(json.dumps(result, indent=2) if args.json else summary(result))
     return 0 if result["status"] == "ok" else 1
+
+
+def cmd_tune(args) -> int:
+    from .bench import BenchError
+    from .tune import TuneError, load_space, run_tune
+
+    try:
+        space = load_space(args.space, objective=args.objective or None, goal=args.goal or None)
+        runner = _make_runner(args)
+        s = run_tune(Path(args.app_dir), space, args.policy, args.budget, runner,
+                     seed=args.seed, initial_points=args.initial_points)
+    except (BenchError, TuneError) as exc:
+        print(f"tune: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(s, indent=2))
+    else:
+        best = s["best"]
+        print(f"\n{s['ok']}/{s['evals']} runs ok, search took {s['search_wall_s']:.0f}s -> {s['out_dir']}")
+        if best:
+            print(f"best {s['objective']}={best['objective']:.4g} at eval {best['eval']}: {best['params']}")
+    return 0 if s["best"] else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -561,24 +608,40 @@ def build_parser() -> argparse.ArgumentParser:
     orc.add_argument("--json", action="store_true", help="Machine-readable report.")
     orc.set_defaults(func=cmd_oracle)
 
+    def run_args(p):
+        p.add_argument("app_dir", help="App directory")
+        p.add_argument("--config", default="", help="Pipeline file (default: APP/pipeline.yaml)")
+        p.add_argument("--publisher", default="", help="Publisher command (default: publisher_jetstream.py)")
+        p.add_argument("--app-cmd", action="append", default=[], metavar="STAGE=CMD")
+        p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                       help="Override a config value, e.g. stages.stage1.runtime.threads=8")
+        p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                       help="Extra env var for stages and publisher, e.g. DRAVA_INFER_BATCH=256")
+        p.add_argument("--timeout", type=float, default=None, help="Seconds to wait for EOS after start")
+        p.add_argument("--ready-timeout", type=float, default=300.0, help="Seconds to wait for stages to be ready")
+        p.add_argument("--reuse-nats", action="store_true", help="Use a running nats-server")
+        p.add_argument("--nats-command", default="nats-server")
+        p.add_argument("--executor", default="local", help="local (default) or ssh:HOST")
+        p.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
+        p.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
+        p.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")
+        p.add_argument("--json", action="store_true", help="Print JSON")
+
     b = sub.add_parser("bench", help="Run a pipeline once and write result.json.")
-    b.add_argument("app_dir", help="App directory")
-    b.add_argument("--config", default="", help="Pipeline file (default: APP/pipeline.yaml)")
-    b.add_argument("--publisher", default="", help="Publisher command (default: publisher_jetstream.py)")
-    b.add_argument("--app-cmd", action="append", default=[], metavar="STAGE=CMD")
-    b.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                   help="Override a config value, e.g. stages.stage1.runtime.threads=8")
+    run_args(b)
     b.add_argument("--run-dir", default="", help="Output dir (default: APP/drava_runs/<stamp>)")
-    b.add_argument("--timeout", type=float, default=None, help="Seconds to wait for EOS after start")
-    b.add_argument("--ready-timeout", type=float, default=300.0, help="Seconds to wait for stages to be ready")
-    b.add_argument("--reuse-nats", action="store_true", help="Use a running nats-server")
-    b.add_argument("--nats-command", default="nats-server")
-    b.add_argument("--executor", default="local", help="local (default) or ssh:HOST")
-    b.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
-    b.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
-    b.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")
-    b.add_argument("--json", action="store_true", help="Print result.json")
     b.set_defaults(func=cmd_bench)
+
+    t = sub.add_parser("tune", help="Search settings with ytopt, random, or grid (one bench per config).")
+    run_args(t)
+    t.add_argument("--space", required=True, help="Search space file (see drava_common/tune.py)")
+    t.add_argument("--policy", default="ytopt", choices=["ytopt", "random", "grid"])
+    t.add_argument("--budget", type=int, default=64, help="Number of runs (default 64)")
+    t.add_argument("--initial-points", type=int, default=12, help="ytopt random starts (default 12)")
+    t.add_argument("--seed", type=int, default=2345)
+    t.add_argument("--objective", default="", help="Override the space file objective")
+    t.add_argument("--goal", default="", choices=["", "min", "max"])
+    t.set_defaults(func=cmd_tune)
 
     r = sub.add_parser("run", help="Launch every stage of a pipeline.")
     r.add_argument("config", help="Path to pipeline.yaml")

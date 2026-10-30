@@ -16,6 +16,7 @@ _MODULES = [
     "test_lint.py",
     "test_sink_oracle.py",
     "test_bench.py",
+    "test_tune.py",
     "test_publisher.py",
     "test_cli.py",
     "test_examples_import.py",
