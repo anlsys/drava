@@ -29,6 +29,10 @@ from .schema import validate_report
 
 EOS_REASONS = ("rx_eos", "tx_eos")
 RUNS_DIRNAME = "drava_runs"
+_LOGIN_RE = re.compile(r"login", re.I)
+# Readiness is the runtime's "JetStream ready:" INFO line, printed only at
+# xkrt verbosity >= 3. 4 matches benchmark_two_stages.py.
+DEFAULT_ENV = {"XKAAPI_VERBOSE": "4"}
 
 
 @dataclass
@@ -45,6 +49,7 @@ class BenchOptions:
     reuse_nats: bool = False
     nats_command: str = "nats-server"
     python: str = sys.executable
+    startup_retries: int = 3
 
 
 class BenchError(RuntimeError):
@@ -133,6 +138,10 @@ def dump_yaml(data, indent: int = 0) -> str:
     return "\n".join(line for line in out if line)
 
 
+def looks_like_login(hostname: str) -> bool:
+    return bool(_LOGIN_RE.search(hostname.split(".")[0]))
+
+
 def nats_host_port(url: str) -> tuple[str, int]:
     hostport = url.replace("nats://", "").rsplit("/", 1)[0]
     host, _, port = hostport.partition(":")
@@ -186,15 +195,27 @@ def read_eos_record(path: Path, stage: str) -> Optional[dict]:
     return rec
 
 
+def link_counts(stage_names: list[str], records: dict) -> list[dict]:
+    """Messages each stage sent downstream vs. messages the next stage received."""
+    out = []
+    for a, b in zip(stage_names, stage_names[1:]):
+        ra, rb = records.get(a) or {}, records.get(b) or {}
+        if "tx_msgs" in ra and "rx_items" in rb:
+            # tx_msgs counts the forwarded EOS marker; rx_items does not.
+            out.append({"from": a, "to": b, "sent": int(ra["tx_msgs"]) - 1, "received": int(rb["rx_items"])})
+    return out
+
+
 def build_result(*, status: str, error: Optional[str], cfg: dict, run_dir: Path,
                  stage_names: list[str], records: dict, publisher: Optional[dict],
                  first_frame_t: Optional[float], done_t: Optional[float], wall_s: float,
                  manifest: Optional[dict]) -> dict:
     published = int(publisher["frames"]) if publisher and "frames" in publisher else None
     first_rx = records.get(stage_names[0], {}).get("rx_items") if stage_names else None
+    links = link_counts(stage_names, records)
     loss_free = None
-    if published is not None and first_rx is not None:
-        loss_free = int(first_rx) == published
+    if published is not None and first_rx is not None and all(s in records for s in stage_names):
+        loss_free = int(first_rx) == published and all(x["sent"] == x["received"] for x in links)
         if manifest is not None:
             loss_free = loss_free and bool(manifest.get("complete"))
     e2e = done_t - first_frame_t if first_frame_t is not None and done_t is not None else None
@@ -206,6 +227,7 @@ def build_result(*, status: str, error: Optional[str], cfg: dict, run_dir: Path,
         "stages": stage_names,
         "frames_published": published,
         "loss_free": loss_free,
+        "links": links,
         "e2e_s": e2e,
         "wall_s": wall_s,
         "publisher": publisher,
@@ -240,20 +262,29 @@ class _Proc:
         return self.p.poll() is None
 
     def stop(self, grace_s: float = 3.0):
-        if self.alive():
-            self.p.send_signal(signal.SIGINT)
-            try:
-                self.p.wait(timeout=grace_s)
-            except subprocess.TimeoutExpired:
-                self.p.kill()
-                self.p.wait(timeout=5)
-        self._t.join(timeout=5)
+        stop_all([self], grace_s)
 
     def tail(self, n: int = 30) -> str:
         try:
             return "\n".join(self.log.read_text(encoding="utf-8", errors="ignore").splitlines()[-n:])
         except OSError:
             return ""
+
+
+def stop_all(procs: list[_Proc], grace_s: float = 3.0) -> None:
+    """SIGINT all at once, then kill whatever is still alive after grace_s."""
+    live = [p for p in procs if p.alive()]
+    for p in live:
+        p.p.send_signal(signal.SIGINT)
+    end = time.monotonic() + grace_s
+    for p in live:
+        try:
+            p.p.wait(timeout=max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            p.p.kill()
+            p.p.wait(timeout=5)
+    for p in procs:
+        p._t.join(timeout=5)
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -277,6 +308,10 @@ def _wait(pred: Callable[[], bool], timeout_s: float, step: float = 0.1) -> bool
 # Run
 # --------------------------------------------------------------------------- #
 def run_bench(opts: BenchOptions) -> dict:
+    here = socket.gethostname()
+    if looks_like_login(here):
+        raise BenchError(f"{here} is a login node; run bench on a compute node "
+                         f"(from elsewhere: --executor ssh:HOST --remote-node NODE)")
     app = Path(opts.app_dir).resolve()
     cfg_path = Path(opts.config).resolve() if opts.config else app / "pipeline.yaml"
     run_dir = Path(opts.run_dir).resolve() if opts.run_dir else \
@@ -284,14 +319,60 @@ def run_bench(opts: BenchOptions) -> dict:
     run_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.monotonic()
 
+    # xkrt sometimes aborts at stage init ("free(): invalid size"). Nothing was
+    # measured yet, so retry like benchmark_two_stages.py; keep the crash files.
+    crashes: list[str] = []
+    while True:
+        a = _attempt(opts, app, cfg_path, run_dir)
+        if not a["startup_crash"] or len(crashes) >= opts.startup_retries:
+            break
+        crashes.append(a["error"].splitlines()[0])
+        keep = run_dir / f"startup_crash_{len(crashes)}"
+        keep.mkdir()
+        for f in run_dir.iterdir():
+            if not f.name.startswith("startup_crash_"):
+                f.rename(keep / f.name)
+
+    status, error, records, stage_names = a["status"], a["error"], a["records"], a["stage_names"]
+    publisher_metrics = None
+    pub_file = run_dir / "publisher.json"
+    if pub_file.is_file():
+        try:
+            publisher_metrics = json.loads(pub_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
+    manifest_file = run_dir / "outputs" / "manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8")) if manifest_file.is_file() else None
+
+    result = build_result(status=status, error=error, cfg=a["cfg"], run_dir=run_dir, stage_names=stage_names,
+                          records=records, publisher=publisher_metrics, first_frame_t=a["marks"]["first_frame"],
+                          done_t=a["marks"]["done"], wall_s=time.monotonic() - t_start, manifest=manifest)
+    result["startup_retries"] = len(crashes)
+    if crashes:
+        result["startup_crashes"] = crashes
+    if status == "ok" and result["loss_free"] is False:
+        first = stage_names[0]
+        result["status"] = "fail"
+        result["error"] = (f"frames lost: published={result['frames_published']} "
+                           f"{first}_rx={records.get(first, {}).get('rx_items')} links={result['links']}"
+                           + (f" outputs_complete={manifest.get('complete')}" if manifest else ""))
+    (run_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
+class _StartupCrash(BenchError):
+    pass
+
+
+def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> dict:
+    """One try: nats, stages, publisher, wait for EOS, stop everything."""
     procs: list[_Proc] = []
     nats: Optional[_Proc] = None
     records: dict[str, dict] = {}
-    publisher_metrics: Optional[dict] = None
     marks: dict[str, Optional[float]] = {"first_frame": None, "done": None}
     cfg: dict = {}
     stage_names: list[str] = []
-    status, error = "fail", None
+    status, error, crashed = "fail", None, False
 
     try:
         report = validate_report(cfg_path)
@@ -327,7 +408,7 @@ def run_bench(opts: BenchOptions) -> dict:
             if not _wait(lambda: _port_open(host, port) or not nats.alive(), 20) or not nats.alive():
                 raise BenchError(f"nats-server did not start:\n{nats.tail()}")
 
-        base_env = dict(os.environ, **opts.env)
+        base_env = {**DEFAULT_ENV, **os.environ, **opts.env}
         base_env["DRAVA_STAGE_CONFIG"] = str(run_cfg)
         base_env["DRAVA_OUTPUT_DIR"] = str(run_dir / "outputs")
 
@@ -346,7 +427,7 @@ def run_bench(opts: BenchOptions) -> dict:
         _wait(all_ready, opts.ready_timeout_s, 0.2)
         for p in procs:
             if not p.alive():
-                raise BenchError(f"stage {p.name} exited during startup:\n{p.tail()}")
+                raise _StartupCrash(f"stage {p.name} exited during startup:\n{p.tail()}")
         if not all(e.is_set() for e in ready.values()):
             waiting = [s for s, e in ready.items() if not e.is_set()]
             raise BenchError(f"stages not ready after {opts.ready_timeout_s:.0f}s: {waiting}")
@@ -360,9 +441,14 @@ def run_bench(opts: BenchOptions) -> dict:
                     app, pub_env, run_dir / "publisher.log", on_pub)
         procs.append(pub)
 
-        deadline = time.monotonic() + timeout_s
+        # Like benchmark_two_stages.py: the EOS wait starts when the publisher exits.
+        pub_cfg = cfg.get("publisher") or {}
+        rate = float(pub_cfg.get("rate_hz") or 0)
+        pub_cap_s = 120 + (2 * float(pub_cfg.get("num_frames") or 0) / rate if rate > 0 else 0)
+        pub_deadline = time.monotonic() + pub_cap_s
+        eos_deadline = None
         terminal = stage_names[-1]
-        while time.monotonic() < deadline:
+        while True:
             for s in stage_names:
                 if s not in records:
                     rec = read_eos_record(run_dir / f"metrics_{s}.jsonl", s)
@@ -375,42 +461,34 @@ def run_bench(opts: BenchOptions) -> dict:
             dead = [p for p in procs if p.name in stage_names and not p.alive() and p.name not in records]
             if dead:
                 raise BenchError(f"stage {dead[0].name} exited before EOS:\n{dead[0].tail()}")
-            if not pub.alive() and pub.p.returncode != 0:
+            now = time.monotonic()
+            if pub.alive():
+                if now > pub_deadline:
+                    status = "timeout"
+                    raise BenchError(f"publisher still running after {pub_cap_s:.0f}s")
+            elif pub.p.returncode != 0:
                 raise BenchError(f"publisher failed (rc={pub.p.returncode}):\n{pub.tail()}")
+            elif eos_deadline is None:
+                eos_deadline = now + timeout_s
+            elif now > eos_deadline:
+                status = "timeout"
+                missing = [s for s in stage_names if s not in records]
+                raise BenchError(f"no EOS from {missing} {timeout_s:.0f}s after the publisher finished")
             time.sleep(0.05)
-        else:
-            status = "timeout"
-            missing = [s for s in stage_names if s not in records]
-            raise BenchError(f"timed out after {timeout_s:.0f}s waiting for EOS from {missing}")
 
         status = "ok"
+    except _StartupCrash as exc:
+        error, crashed = str(exc), True
     except BenchError as exc:
         error = str(exc)
     except Exception as exc:  # noqa: BLE001
         error = f"{type(exc).__name__}: {exc}"
     finally:
-        for p in procs:
-            p.stop()
+        stop_all(procs)
         if nats is not None:
             nats.stop()
-
-    pub_file = run_dir / "publisher.json"
-    if pub_file.is_file():
-        try:
-            publisher_metrics = json.loads(pub_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    manifest_file = run_dir / "outputs" / "manifest.json"
-    manifest = json.loads(manifest_file.read_text(encoding="utf-8")) if manifest_file.is_file() else None
-
-    result = build_result(status=status, error=error, cfg=cfg, run_dir=run_dir, stage_names=stage_names,
-                          records=records, publisher=publisher_metrics, first_frame_t=marks["first_frame"],
-                          done_t=marks["done"], wall_s=time.monotonic() - t_start, manifest=manifest)
-    if status == "ok" and result["loss_free"] is False:
-        result["status"] = "fail"
-        result["error"] = "frames lost: first stage received fewer frames than published"
-    (run_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    return result
+    return {"status": status, "error": error, "cfg": cfg, "stage_names": stage_names,
+            "records": records, "marks": marks, "startup_crash": crashed}
 
 
 def summary(result: dict) -> str:
@@ -423,6 +501,8 @@ def summary(result: dict) -> str:
         m = result["metrics"].get(s, {})
         lines.append(f"    {s}: rx={m.get('rx_items')} fps={m.get('stage_total_fps')} "
                      f"stage_s={m.get('stage_total_s')}")
+    for x in result.get("links") or []:
+        lines.append(f"    {x['from']} -> {x['to']}: sent={x['sent']} received={x['received']}")
     if result.get("outputs"):
         o = result["outputs"]
         lines.append(f"    outputs: {o['frames_received']}/{o['frames_expected']} frames, "

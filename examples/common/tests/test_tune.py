@@ -114,6 +114,21 @@ def test_run_tune_grid_finds_best_and_writes_files():
     assert (out / "evals.csv").is_file() and json.loads((out / "summary.json").read_text())["policy"] == "grid"
 
 
+def test_run_tune_keeps_runs_inside_out_dir():
+    s = _space()
+    out = _tmp() / "t"
+    seen = []
+
+    def run(sets, env, run_dir):
+        seen.append(run_dir)
+        return {"status": "ok", "e2e_s": 1.0, "run_dir": str(run_dir)}
+
+    run_tune(_tmp(), s, "grid", 2, run, out_dir=out, log=lambda m: None)
+    assert seen == [out / "runs" / "e0001", out / "runs" / "e0002"]
+    lines = [json.loads(x) for x in (out / "evals.jsonl").read_text().splitlines()]
+    assert [x["run_dir"] for x in lines] == ["runs/e0001", "runs/e0002"]
+
+
 def test_run_tune_goal_max_on_nested_metric():
     s = _space(objective="metrics.stage1.stage_total_fps", goal="max")
     summary = run_tune(_tmp(), s, "random", 12, fake_runner(), out_dir=_tmp(), log=lambda m: None)

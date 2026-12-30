@@ -209,13 +209,16 @@ def make_policy(name: str, space: Space, budget: int, seed: int, initial_points:
 # --------------------------------------------------------------------------- #
 # Loop
 # --------------------------------------------------------------------------- #
-Runner = Callable[[list[str], dict[str, str], str], dict]
+Runner = Callable[[list[str], dict[str, str], Path], dict]
 
 
 def run_tune(app_dir: Path, space: Space, policy_name: str, budget: int, runner: Runner,
              seed: int = 2345, initial_points: int = 12, out_dir: Optional[Path] = None,
              log: Callable[[str], None] = print) -> dict:
-    """``runner(sets, env, run_name) -> result.json dict`` runs one bench."""
+    """``runner(sets, env, run_dir) -> result.json dict`` runs one bench.
+
+    Run dirs are ``OUT/runs/eNNNN``, so the out dir holds the whole search.
+    """
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = Path(out_dir) if out_dir else Path(app_dir) / TUNE_DIRNAME / f"{stamp}_{policy_name}"
     out.mkdir(parents=True, exist_ok=True)
@@ -235,8 +238,9 @@ def run_tune(app_dir: Path, space: Space, policy_name: str, budget: int, runner:
                 break
             point, token = asked
             sets, env = space.to_bench(point)
+            run_rel = f"runs/e{i:04d}"
             t = time.monotonic()
-            result = runner(sets, env, f"{stamp}_{policy_name}_e{i:04d}")
+            result = runner(sets, env, out / run_rel)
             elapsed = time.monotonic() - t
             value = get_path(result, space.objective)
             ok = result.get("status") == "ok" and isinstance(value, (int, float)) and math.isfinite(value)
@@ -244,7 +248,7 @@ def run_tune(app_dir: Path, space: Space, policy_name: str, budget: int, runner:
 
             rec = {"eval": i, "params": point, "status": result.get("status"),
                    "objective": value if ok else None, "elapsed_s": elapsed,
-                   "run_dir": result.get("run_dir"), "error": result.get("error")}
+                   "run_dir": run_rel, "error": result.get("error")}
             if ok and (best is None or sign * value < sign * best["objective"]):
                 best = rec
             rec["best_so_far"] = best["objective"] if best else None

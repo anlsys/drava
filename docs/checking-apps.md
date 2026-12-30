@@ -77,3 +77,8 @@ and write it with a `Sink` (or `np.savez`). Then:
 Modes: `exact`, `allclose`, `psnr` (`--threshold` in dB), `accuracy`
 (`--threshold` as a fraction). Settings can also come from a `task.yaml`
 with an `oracle:` block (`--task task.yaml`).
+
+## status
+
+`./drava-pipeline status examples/ptychonn` shows which checks pass, in the
+order to run them: validate, lint, bench, oracle. See [utils.md](utils.md#status).

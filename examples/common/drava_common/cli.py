@@ -18,8 +18,9 @@ Usage:
     drava-pipeline schema
     drava-pipeline lint APPDIR [--json]
     drava-pipeline oracle OUTPUTS REFERENCE [--task task.yaml] [--json]
-    drava-pipeline bench APPDIR [--set KEY=VALUE ...] [--executor local|ssh:HOST]
+    drava-pipeline bench APPDIR [--set KEY=VALUE ...] [--executor local|ssh:HOST [--remote-node NODE]] [--budget N]
     drava-pipeline tune APPDIR --space space.yaml [--policy ytopt|random|grid] [--budget N]
+    drava-pipeline status APPDIR [--json]
     drava-pipeline run pipeline.yaml [--app-cmd stage1=python app.py ...]
     drava-pipeline new-app NAME [--dir DIR] [--stages N]
 
@@ -164,44 +165,92 @@ def _bench_forward_args(args, sets=(), env=None) -> list[str]:
     return out
 
 
-def _make_runner(args):
-    """runner(sets, env, run_name) -> result.json dict, for the chosen executor."""
-    from .bench import RUNS_DIRNAME, BenchError, BenchOptions, run_bench
+def _executor_label(args) -> str:
+    if args.executor.startswith("ssh:") and args.remote_node:
+        return f"{args.executor}/{args.remote_node}"
+    return args.executor
+
+
+def _remote_options(args):
+    from .remote import RemoteOptions
+
+    return RemoteOptions(host=args.executor[4:], node=args.remote_node, remote_repo=args.remote_repo,
+                         setup=args.remote_setup, sync=not args.no_sync)
+
+
+def _ledger_path(args):
+    from .ledger import default_path
+
+    if args.no_ledger:
+        return None
+    return Path(args.ledger) if args.ledger else default_path(args.app_dir)
+
+
+def _make_runner(args, source: str = "bench", budget=None):
+    """runner(sets, env, run_dir) -> result.json dict, for the chosen executor.
+
+    Each run is checked against the budget and appended to the ledger.
+    """
+    from . import ledger
+    from .bench import BenchError, BenchOptions, run_bench
 
     app = Path(args.app_dir)
     base_env = _parse_env(args.env)
+    path = _ledger_path(args)
+    if path is not None:
+        ledger.check_budget(path, budget)  # refuse before any ssh
     if args.executor.startswith("ssh:"):
-        from .remote import RemoteOptions, run_remote
+        from .remote import preflight, run_remote
 
-        ropts = RemoteOptions(host=args.executor[4:], remote_repo=args.remote_repo,
-                              setup=args.remote_setup, sync=not args.no_sync)
-        return lambda sets, env, name: run_remote(ropts, app, _bench_forward_args(args, sets, env), stamp=name)
-    if args.executor != "local":
+        ropts = _remote_options(args)
+        preflight(ropts)
+
+        def once(sets, env, run_dir):
+            return run_remote(ropts, app, [*_bench_forward_args(args, sets, env), "--no-ledger"])
+    elif args.executor == "local":
+        if args.remote_node:
+            raise BenchError("--remote-node needs --executor ssh:HOST")
+
+        def once(sets, env, run_dir):
+            run_dir = run_dir or getattr(args, "run_dir", "") or None
+            return run_bench(BenchOptions(
+                app_dir=app,
+                config=Path(args.config) if args.config else None,
+                publisher=args.publisher.split() if args.publisher else None,
+                app_cmds=_parse_app_cmd_overrides(args.app_cmd),
+                sets=[*args.set, *sets],
+                env={**base_env, **env},
+                run_dir=Path(run_dir) if run_dir else None,
+                timeout_s=args.timeout,
+                ready_timeout_s=args.ready_timeout,
+                reuse_nats=args.reuse_nats,
+                nats_command=args.nats_command,
+            ))
+    else:
         raise BenchError(f"unknown executor {args.executor!r} (use local or ssh:HOST)")
 
-    def run(sets, env, name):
-        run_dir = getattr(args, "run_dir", "") or (app / RUNS_DIRNAME / name if name else None)
-        return run_bench(BenchOptions(
-            app_dir=app,
-            config=Path(args.config) if args.config else None,
-            publisher=args.publisher.split() if args.publisher else None,
-            app_cmds=_parse_app_cmd_overrides(args.app_cmd),
-            sets=[*args.set, *sets],
-            env={**base_env, **env},
-            run_dir=Path(run_dir) if run_dir else None,
-            timeout_s=args.timeout,
-            ready_timeout_s=args.ready_timeout,
-            reuse_nats=args.reuse_nats,
-            nats_command=args.nats_command,
-        ))
+    def run(sets, env, run_dir=None):
+        if path is not None:
+            ledger.check_budget(path, budget)
+        result = once(sets, env, run_dir)
+        if path is not None:
+            ledger.append(path, ledger.make_record(
+                result, app_dir=app, source=source, executor=_executor_label(args),
+                sets=[*args.set, *sets], env={**base_env, **env}))
+        return result
     return run
 
 
 def cmd_bench(args) -> int:
     from .bench import BenchError, summary
+    from .ledger import BudgetExhausted, env_budget
 
     try:
-        result = _make_runner(args)([], {}, None)
+        budget = args.budget if args.budget is not None else env_budget()
+        result = _make_runner(args, "bench", budget)([], {}, None)
+    except BudgetExhausted as exc:
+        print(f"bench: {exc}", file=sys.stderr)
+        return 3
     except BenchError as exc:
         print(f"bench: {exc}", file=sys.stderr)
         return 2
@@ -209,15 +258,62 @@ def cmd_bench(args) -> int:
     return 0 if result["status"] == "ok" else 1
 
 
+def _tune_remote(args, budget: int, path) -> dict:
+    """Run the whole search on the remote node, copy it back, add its runs to the ledger."""
+    import datetime as dt
+
+    from . import ledger
+    from .bench import BenchError
+    from .remote import preflight, run_remote_tune
+
+    ropts = _remote_options(args)
+    preflight(ropts)
+    name = Path(args.out_dir).name if args.out_dir else f"{dt.datetime.now():%Y%m%d_%H%M%S}_{args.policy}"
+    fwd = ["--policy", args.policy, "--budget", str(budget), "--seed", str(args.seed),
+           "--initial-points", str(args.initial_points)]
+    if args.objective:
+        fwd += ["--objective", args.objective]
+    if args.goal:
+        fwd += ["--goal", args.goal]
+    rc, out = run_remote_tune(ropts, Path(args.app_dir), Path(args.space), [*fwd, *_bench_forward_args(args)], name)
+    if path is not None:
+        app = Path(args.app_dir)
+        for rec in ledger.read(out / "ledger.jsonl"):
+            rec.update(app=str(app.resolve()), app_hash=ledger.app_hash(app), executor=_executor_label(args),
+                       remote_run_dir=rec.get("run_dir"),
+                       run_dir=str(out / "runs" / Path(rec.get("run_dir") or "").name))
+            ledger.append(path, rec)
+    summary_file = out / "summary.json"
+    if not summary_file.is_file():
+        raise BenchError(f"remote tune rc={rc}; no summary.json in {out}")
+    s = json.loads(summary_file.read_text(encoding="utf-8"))
+    s["out_dir"] = str(out)
+    return s
+
+
 def cmd_tune(args) -> int:
+    from . import ledger
     from .bench import BenchError
     from .tune import TuneError, load_space, run_tune
 
     try:
         space = load_space(args.space, objective=args.objective or None, goal=args.goal or None)
-        runner = _make_runner(args)
-        s = run_tune(Path(args.app_dir), space, args.policy, args.budget, runner,
-                     seed=args.seed, initial_points=args.initial_points)
+        path = _ledger_path(args)
+        cap = ledger.env_budget()
+        left = ledger.remaining(path, cap) if path is not None else None
+        budget = args.budget if left is None else min(args.budget, left)
+        if budget <= 0:
+            raise ledger.BudgetExhausted(f"budget used up: {cap} runs already in {path}")
+        if args.executor.startswith("ssh:"):
+            s = _tune_remote(args, budget, path)
+        else:
+            runner = _make_runner(args, f"tune:{args.policy}", cap)
+            s = run_tune(Path(args.app_dir), space, args.policy, budget, runner, seed=args.seed,
+                         initial_points=args.initial_points,
+                         out_dir=Path(args.out_dir) if args.out_dir else None)
+    except ledger.BudgetExhausted as exc:
+        print(f"tune: {exc}", file=sys.stderr)
+        return 3
     except (BenchError, TuneError) as exc:
         print(f"tune: {exc}", file=sys.stderr)
         return 2
@@ -229,6 +325,21 @@ def cmd_tune(args) -> int:
         if best:
             print(f"best {s['objective']}={best['objective']:.4g} at eval {best['eval']}: {best['params']}")
     return 0 if s["best"] else 1
+
+
+def cmd_status(args) -> int:
+    from .bench import BenchError
+    from .ledger import env_budget
+    from .status import format_status, status_report
+
+    try:
+        budget = args.budget if args.budget is not None else env_budget()
+    except BenchError as exc:
+        print(f"status: {exc}", file=sys.stderr)
+        return 2
+    rep = status_report(args.app_dir, ledger_path=args.ledger or None, budget=budget)
+    print(json.dumps(rep, indent=2) if args.json else format_status(rep))
+    return 0 if rep["ok"] else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -617,31 +728,48 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Override a config value, e.g. stages.stage1.runtime.threads=8")
         p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                        help="Extra env var for stages and publisher, e.g. DRAVA_INFER_BATCH=256")
-        p.add_argument("--timeout", type=float, default=None, help="Seconds to wait for EOS after start")
+        p.add_argument("--timeout", type=float, default=None,
+                       help="Seconds to wait for EOS after the publisher exits (default: benchmark.app_timeout_s)")
         p.add_argument("--ready-timeout", type=float, default=300.0, help="Seconds to wait for stages to be ready")
         p.add_argument("--reuse-nats", action="store_true", help="Use a running nats-server")
         p.add_argument("--nats-command", default="nats-server")
         p.add_argument("--executor", default="local", help="local (default) or ssh:HOST")
+        p.add_argument("--remote-node", default="",
+                       help="With ssh:HOST, run on this node (e.g. one held by a job), reached from HOST")
         p.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
         p.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
         p.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")
+        p.add_argument("--ledger", default="",
+                       help="Run ledger (default: $DRAVA_LEDGER or APP/drava_runs/ledger.jsonl)")
+        p.add_argument("--no-ledger", action="store_true", help=argparse.SUPPRESS)
         p.add_argument("--json", action="store_true", help="Print JSON")
 
     b = sub.add_parser("bench", help="Run a pipeline once and write result.json.")
     run_args(b)
     b.add_argument("--run-dir", default="", help="Output dir (default: APP/drava_runs/<stamp>)")
+    b.add_argument("--budget", type=int, default=None,
+                   help="Refuse to run once the ledger holds N runs (default: $DRAVA_BUDGET)")
     b.set_defaults(func=cmd_bench)
 
     t = sub.add_parser("tune", help="Search settings with ytopt, random, or grid (one bench per config).")
     run_args(t)
     t.add_argument("--space", required=True, help="Search space file (see drava_common/tune.py)")
     t.add_argument("--policy", default="ytopt", choices=["ytopt", "random", "grid"])
-    t.add_argument("--budget", type=int, default=64, help="Number of runs (default 64)")
+    t.add_argument("--budget", type=int, default=64,
+                   help="Number of runs (default 64); never past $DRAVA_BUDGET runs in the ledger")
     t.add_argument("--initial-points", type=int, default=12, help="ytopt random starts (default 12)")
     t.add_argument("--seed", type=int, default=2345)
     t.add_argument("--objective", default="", help="Override the space file objective")
     t.add_argument("--goal", default="", choices=["", "min", "max"])
+    t.add_argument("--out-dir", default="", help="Output dir (default: APP/drava_tune/<stamp>_<policy>)")
     t.set_defaults(func=cmd_tune)
+
+    st = sub.add_parser("status", help="Which checks an app passed: validate, lint, bench, oracle.")
+    st.add_argument("app_dir", help="App directory")
+    st.add_argument("--ledger", default="", help="Run ledger (default: $DRAVA_LEDGER or APP/drava_runs/ledger.jsonl)")
+    st.add_argument("--budget", type=int, default=None, help="Run budget to report (default: $DRAVA_BUDGET)")
+    st.add_argument("--json", action="store_true", help="Machine-readable report.")
+    st.set_defaults(func=cmd_status)
 
     r = sub.add_parser("run", help="Launch every stage of a pipeline.")
     r.add_argument("config", help="Path to pipeline.yaml")

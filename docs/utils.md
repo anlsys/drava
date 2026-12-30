@@ -82,22 +82,55 @@ now.
 
 It starts its own `nats-server` (store under the run dir), starts the stages
 downstream first, waits for `JetStream ready`, then runs the publisher. The run
-ends when every stage has written its EOS metrics record. Output goes to
+ends when every stage has written its EOS metrics record; `--timeout` (default
+`benchmark.app_timeout_s`) counts from the publisher's exit. Output goes to
 `APP/drava_runs/<stamp>/`: logs, metrics, `outputs/` (if the app uses `Sink`),
-and `result.json`. Exit code is 0 only if the run finished and lost no frames.
+and `result.json`. Exit code is 0 only if the run finished and lost no frames:
+the first stage got every published frame, and each stage got every message
+the stage before it sent (`links` in `result.json`).
 
-To run on another machine, give an ssh host from your ssh config:
+If a stage dies during startup (xkrt sometimes aborts with
+`free(): invalid size`), bench retries up to 3 times. The crashed attempts are
+kept in `startup_crash_N/` and counted in `startup_retries`.
+
+To run on another machine, give an ssh host from your ssh config. On a cluster,
+hold a compute node with a batch job and add `--remote-node`; the command then
+hops from the login node to that node:
 
 ```shell
-./drava-pipeline bench examples/ptychonn --executor ssh:jlse \
-    --remote-repo ~/drava --remote-setup ~/drava_env.sh
+./drava-pipeline bench examples/ptychonn --executor ssh:jlse --remote-node gpu06 \
+    --remote-setup '~/drava_env.sh'
 ```
 
-This copies the app and `examples/common` into the remote checkout, runs
-`bench` there, and copies the run dir back. The remote checkout must already be
-built. C++ changes are not copied, so rebuild there yourself.
-`--remote-setup` is sourced first and should load modules and the venv.
+This copies the app and `examples/common` into the remote checkout (through the
+login node, so the home directory must be shared), runs `bench` there, and
+copies the run dir back. The remote checkout must already be built. C++ changes
+are not copied, so rebuild there yourself. `--remote-setup` is sourced first
+and should load modules and the venv and put `nats-server` on `PATH`.
 `--no-sync` skips the copy if you keep the remote checkout up to date with git.
+
+bench never runs on a login node (a host with `login` in its name). With plain
+`ssh:HOST` it checks the host first and refuses if it is one.
+
+### Ledger and budget
+
+Every run, including each `tune` run, adds one line to the ledger,
+`APP/drava_runs/ledger.jsonl` (or `--ledger PATH`, or `$DRAVA_LEDGER`): status,
+`loss_free`, `e2e_s`, settings, host, run dir. With `--budget N` (or
+`$DRAVA_BUDGET`), bench refuses to run once the ledger holds N runs and exits
+with code 3. Failed runs count. This holds an agent's search to the same number
+of runs as ytopt; use a fresh ledger per search.
+
+## `status`
+
+```shell
+./drava-pipeline status examples/ptychonn
+```
+
+Shows the checks in order: `validate` and `lint` (run now), `bench` and
+`oracle` (the app's last run in the ledger). It warns when a later check ran
+while an earlier one failed, and when the app changed since the last run.
+`--json` gives the same as JSON. Exit code is 0 only when all four pass.
 
 ## `tune`
 
@@ -124,10 +157,14 @@ params:
 ```
 
 `examples/ptychonn/tune_space.yaml` is the paper's 7-knob space. Results go to
-`APP/drava_tune/<stamp>_<policy>/`: `evals.csv` (every run, with best-so-far),
-`summary.json` (best config, search wall time), and one `drava_runs/` dir per
-run. All `bench` flags work here too, including `--executor ssh:HOST`. ytopt
-needs `ytopt` and `ConfigSpace` installed; `random` and `grid` need nothing.
+`APP/drava_tune/<stamp>_<policy>/` (or `--out-dir`): `evals.csv` (every run,
+with best-so-far), `summary.json` (best config, search wall time), and one run
+dir per run under `runs/`. All `bench` flags work here too. With
+`--executor ssh:HOST [--remote-node NODE]` the whole search runs on the remote
+node, its out dir is copied back, and its runs are added to the local ledger.
+`--budget` never goes past `$DRAVA_BUDGET` runs in the ledger. ytopt needs
+`ytopt` and `ConfigSpace` where the search runs; `random` and `grid` need
+nothing.
 
 ## Tests
 
