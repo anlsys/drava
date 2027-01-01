@@ -172,7 +172,8 @@ Every run, including each `tune` run, adds one line to the ledger,
 `loss_free`, `e2e_s`, settings, host, run dir. With `--budget N` (or
 `$DRAVA_BUDGET`), bench refuses to run once the ledger holds N runs and exits
 with code 3. Failed runs count. This holds an agent's search to the same number
-of runs as ytopt; use a fresh ledger per search.
+of runs as ytopt; use a fresh ledger per search. Runs that share a ledger wait for
+each other, so parallel calls do not overlap on the node.
 
 ## `status`
 
@@ -209,6 +210,15 @@ params:
     values: [100, 200, 500]
 ```
 
+`grid` spreads its runs evenly over the space, so each value of a knob is used
+about equally often; `--seed` moves its starting point. ytopt can begin from
+configurations you choose, which count toward `--initial-points`:
+
+```yaml
+start:
+  - {stages.stage1.runtime.threads: 8, env.DRAVA_INFER_BATCH: 512, fetch_timeout_ms: 200}
+```
+
 `examples/ptychonn/tune_space.yaml` is the paper's 7-knob space;
 `tune_space_nodes.yaml` adds the node of each stage (pass `--nodes`). Results go to
 `APP/drava_tune/<stamp>_<policy>/` (or `--out-dir`): `evals.csv` (every run,
@@ -219,6 +229,18 @@ node, its out dir is copied back, and its runs are added to the local ledger.
 `--budget` never goes past `$DRAVA_BUDGET` runs in the ledger. ytopt needs
 `ytopt` and `ConfigSpace` where the search runs; `random` and `grid` need
 nothing.
+
+## Agent sessions
+
+`skills/drava-config` and `skills/drava-tune` tell a coding agent how the
+settings work and how to run a search. `experiments/agentic/run_task.py` runs
+one headless [opencode](https://opencode.ai) session on a clean copy of an app
+and saves the transcript, tokens, cost, wall time and ledger:
+
+```shell
+python experiments/agentic/run_task.py --model anthropic/claude-opus-5-5 \
+    --mode llm --budget 64 --out OUT --bench-args "--executor ssh:jlse ..."
+```
 
 ## Tests
 

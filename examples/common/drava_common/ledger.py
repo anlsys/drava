@@ -9,7 +9,9 @@ runs. Use a fresh ledger per search.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -66,6 +68,16 @@ def check_budget(path, budget: Optional[int]) -> None:
     left = remaining(path, budget)
     if left == 0:
         raise BudgetExhausted(f"budget used up: {budget} runs already in {path}")
+
+
+@contextlib.contextmanager
+def locked(path):
+    """One run at a time per ledger; parallel calls wait their turn."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "w", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def app_hash(app_dir) -> str:

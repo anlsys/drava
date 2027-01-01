@@ -15,6 +15,8 @@ Space file::
               stages.stage2.ingress.fetch_timeout_ms]
         values: [100, 200, 500]
       env.DRAVA_INFER_BATCH: [128, 256, 512, 1024]         # env var
+    start:                  # optional, ytopt only: configs to run first
+      - {stages.stage1.runtime.threads: 8, timeout_ms: 200, env.DRAVA_INFER_BATCH: 512}
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import json
 import math
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -51,6 +53,7 @@ class Space:
     params: list[Param]
     objective: str = "e2e_s"
     goal: str = "min"
+    start: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def size(self) -> int:
@@ -92,6 +95,14 @@ def load_space(path: str | Path, objective: Optional[str] = None, goal: Optional
     space = Space(params, str(objective or raw.get("objective", "e2e_s")), str(goal or raw.get("goal", "min")))
     if space.goal not in ("min", "max"):
         raise TuneError(f"goal must be min or max, got {space.goal!r}")
+    allowed = {p.name: p.values for p in params}
+    for point in raw.get("start") or []:
+        if not isinstance(point, dict) or set(point) != set(allowed):
+            raise TuneError(f"start point must set exactly {list(allowed)}, got {point!r}")
+        for name, value in point.items():
+            if value not in allowed[name]:
+                raise TuneError(f"start point: {name}={value!r} is not in {allowed[name]}")
+        space.start.append({name: point[name] for name in allowed})
     return space
 
 
@@ -106,14 +117,28 @@ def get_path(data: Any, dotted: str) -> Any:
 # --------------------------------------------------------------------------- #
 # Policies: ask() -> (point, token) or None; tell(token, value, ok)
 # --------------------------------------------------------------------------- #
+def _lattice_stride(size: int) -> int:
+    """Step near size/golden ratio that shares no factor with size."""
+    stride = max(1, round(size * 0.6180339887498949))
+    while math.gcd(stride, size) != 1:
+        stride += 1
+    return stride
+
+
 class GridPolicy:
+    """Evenly spread points: every value of every knob is used about equally often.
+
+    Taking every (size/budget)-th config instead would freeze the last knobs.
+    """
+
     def __init__(self, space: Space, budget: int, seed: int = 0):
         self.space, self.next, self.end = space, 0, min(budget, space.size)
+        self.stride, self.offset = _lattice_stride(space.size), seed % space.size
 
     def ask(self):
         if self.next >= self.end:
             return None
-        point = self.space.decode(self.next)
+        point = self.space.decode((self.offset + self.next * self.stride) % self.space.size)
         self.next += 1
         return point, None
 
@@ -170,7 +195,11 @@ class YtoptPolicy:
             imp = getattr(sk_space, attr, None)
             if imp is not None and hasattr(imp, "fill_value"):
                 imp.fill_value = 0
-        self.queue = list(self.opt.ask_initial(n_points=min(initial_points, budget)))
+        order = cs.get_hyperparameter_names() if hasattr(cs, "get_hyperparameter_names") else list(cs)
+        self.queue = [{k: p[self.names[k]] for k in order} for p in space.start[:budget]]
+        n_random = min(initial_points, budget) - len(self.queue)
+        if n_random > 0:
+            self.queue += self.opt.ask_initial(n_points=n_random)
         self.pending: list = []
 
     def ask(self):
@@ -188,6 +217,10 @@ class YtoptPolicy:
 
     def tell(self, token, value, ok):
         if ok:
+            key = self.opt.make_key(token.values())
+            if key not in self.opt.evals:  # a start point; ytopt did not propose it
+                self.opt.evals[key] = value
+                self.opt.counter += 1
             self.pending.append((token, value))
         else:  # failed runs are dropped, not scored, as in the paper script
             key = self.opt.make_key(token.values())

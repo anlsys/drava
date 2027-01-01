@@ -236,10 +236,11 @@ def _make_runner(args, source: str = "bench", budget=None):
         raise BenchError(f"unknown executor {args.executor!r} (use local or ssh:HOST)")
 
     def run(sets, env, run_dir=None):
-        if path is not None:
+        if path is None:
+            return once(sets, env, run_dir)
+        with ledger.locked(path):
             ledger.check_budget(path, budget)
-        result = once(sets, env, run_dir)
-        if path is not None:
+            result = once(sets, env, run_dir)
             ledger.append(path, ledger.make_record(
                 result, app_dir=app, source=source, executor=_executor_label(args),
                 sets=[*args.set, *sets], env={**base_env, **env}))

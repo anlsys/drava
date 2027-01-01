@@ -102,6 +102,44 @@ def test_grid_and_random_policies():
     assert pts != [tuple(r3.ask()[0].values()) for _ in range(12)]
 
 
+def test_grid_spreads_over_every_knob():
+    for name in ("tune_space.yaml", "tune_space_nodes.yaml"):
+        s = load_space(_REPO / "examples" / "ptychonn" / name)
+        for seed in (0, 1, 2345):
+            g = GridPolicy(s, budget=64, seed=seed)
+            pts = [g.ask()[0] for _ in range(64)]
+            assert len({tuple(p.values()) for p in pts}) == 64
+            for p in s.params:
+                counts = [sum(x[p.name] == v for x in pts) for v in p.values]
+                even = 64 / len(p.values)
+                assert all(0.5 * even <= c <= 1.5 * even for c in counts), (name, seed, p.name, counts)
+
+
+def test_start_points_are_checked():
+    good = "start:\n  - {stages.stage1.runtime.threads: 4, env.BATCH: 16, timeout: 100}\n"
+    assert _space(SPACE + good).start == [{"stages.stage1.runtime.threads": 4, "env.BATCH": 16, "timeout": 100}]
+    for bad in ("start:\n  - {env.BATCH: 16}\n", good.replace("16", "17")):
+        try:
+            _space(SPACE + bad)
+        except TuneError:
+            continue
+        raise AssertionError(f"expected TuneError for {bad!r}")
+
+
+def test_ytopt_runs_start_points_first():
+    try:
+        import ytopt  # noqa: F401
+    except ImportError:
+        print("  (skipped: ytopt not installed here)")
+        return
+    s = _space(SPACE + "start:\n  - {stages.stage1.runtime.threads: 2, env.BATCH: 16, timeout: 200}\n"
+                       "  - {stages.stage1.runtime.threads: 1, env.BATCH: 8, timeout: 100}\n")
+    run = fake_runner(fail_when=lambda t, b, to: t == 1)  # the second start point fails
+    summary = run_tune(_tmp(), s, "ytopt", 8, run, initial_points=3, out_dir=_tmp(), log=lambda m: None)
+    assert run.calls[:2] == [(2, 16, 200), (1, 8, 100)]
+    assert summary["evals"] == 8 and summary["best"]["params"]["stages.stage1.runtime.threads"] == 4
+
+
 def test_run_tune_grid_finds_best_and_writes_files():
     s = _space()
     out = _tmp() / "t"

@@ -130,7 +130,9 @@ def _fallback_parse(text: str) -> dict:  # pragma: no cover - simple indent pars
             if cur_list is None or indent <= cur_list_indent:
                 # find the most recent key expecting a list
                 pass
-            if cur_list is not None:
+            if cur_list is not None and body[2:].lstrip().startswith("{"):
+                cur_list.append(_parse_value(body[2:]))
+            elif cur_list is not None:
                 cur_list.append(item)
                 stack = [s for s in stack if s[0] < indent]
                 stack.append((indent, item))
@@ -153,7 +155,7 @@ def _fallback_parse(text: str) -> dict:  # pragma: no cover - simple indent pars
             child: Any = {}
             parent[key] = child
             stack.append((indent, child))
-            if key == "stages":
+            if key in ("stages", "start"):
                 cur_list = []
                 parent[key] = cur_list
                 cur_list_indent = indent
