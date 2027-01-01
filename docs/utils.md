@@ -112,6 +112,46 @@ and should load modules and the venv and put `nats-server` on `PATH`.
 bench never runs on a login node (a host with `login` in its name). With plain
 `ssh:HOST` it checks the host first and refuses if it is one.
 
+### Stages on several nodes
+
+Give a stage a `node:`, in `pipeline.yaml` or with `--set`. It is a host name or
+an index into `--nodes`:
+
+```shell
+./drava-pipeline bench examples/ptychonn --executor ssh:jlse --remote-node gpu06 \
+    --remote-setup '~/drava_env.sh' --nodes gpu06,gpu07 --set stages.stage2.node=1
+```
+
+bench, `nats-server` and the publisher run on one node (the `--remote-node`, so
+list it first). Stages without a `node` run there too; the others are started
+over ssh from it and stopped with it. That needs passwordless ssh between the
+nodes, a shared home directory, and port 4222 open between them. A loopback
+`nats_url` is replaced with the bench node's host name; to use another network
+interface, set `transport.nats_url` yourself. `nodes` in `result.json` says
+where each stage ran.
+
+### Latency
+
+If the app records a trace (PtychoNN and TomoGAN do), `latency` in
+`result.json` splits each frame's latency, from publish to the last stage being
+done with it:
+
+- `compute_ms`: inside the stages' callbacks, including waiting for the GPU there
+- `transport_ms`: what the hops take on an idle link. Right after the run, bench
+  times NATS round trips of the run's message sizes from each node
+- `queuing_ms`: the rest, e.g. waiting in the stream or for a batch to fill
+
+The means add up to the mean of `total_ms`. Each node stamps with its own clock.
+bench measures the offsets before and after the run (`clock`: offset, largest
+possible error, drift) and removes them. `backwards` counts hops that still end
+before they start; it should be 0. Time spent in the end-of-stream hook is not
+part of any frame's latency.
+
+To record a trace, stamp each frame with `pack_frame` right before publishing,
+pass `publish_times(frames)` and the stage's start and end times along with the
+results, and call `Sink.put_trace` in the last stage. See
+`examples/ptychonn/app.py` and `app_stage2.py`.
+
 ### Checking the output
 
 `--oracle REF` compares the run's outputs with a reference made by the app's
@@ -169,7 +209,8 @@ params:
     values: [100, 200, 500]
 ```
 
-`examples/ptychonn/tune_space.yaml` is the paper's 7-knob space. Results go to
+`examples/ptychonn/tune_space.yaml` is the paper's 7-knob space;
+`tune_space_nodes.yaml` adds the node of each stage (pass `--nodes`). Results go to
 `APP/drava_tune/<stamp>_<policy>/` (or `--out-dir`): `evals.csv` (every run,
 with best-so-far), `summary.json` (best config, search wall time), and one run
 dir per run under `runs/`. All `bench` flags work here too. With

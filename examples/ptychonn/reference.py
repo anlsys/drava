@@ -6,6 +6,10 @@
 Writes outputs.npz for `drava-pipeline bench --oracle`.
 """
 import argparse
+import os
+
+# Same kernels as graded runs, see task.yaml. Must be set before keras loads.
+os.environ.setdefault("XLA_FLAGS", "--xla_gpu_autotune_level=0")
 
 import numpy as np
 from keras.models import load_model

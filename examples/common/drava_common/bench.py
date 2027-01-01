@@ -1,10 +1,11 @@
-"""Run a pipeline once on this machine and write result.json.
+"""Run a pipeline once and write result.json.
 
 Starts a fresh nats-server, the stages (downstream first), then the publisher.
 The run is done when every stage has written its EOS metrics record; the
 runtime writes that record after the on_end_of_stream hook, so terminal
 outputs are complete by then. Stages never exit on their own with NATS, so
-they are stopped afterwards.
+they are stopped afterwards. Stages can run on other nodes (see nodes.py);
+nats-server and the publisher always run here.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import latency, node_agent, nodes
 from .config import _coerce_scalar, load_yaml
 from .schema import validate_report
 
@@ -50,6 +52,7 @@ class BenchOptions:
     nats_command: str = "nats-server"
     python: str = sys.executable
     startup_retries: int = 3
+    nodes: list[str] = field(default_factory=list)  # what ``node: 0``, ``node: 1``... mean
     oracle: Optional[str] = None   # reference outputs; relative paths are from app_dir
 
 
@@ -181,6 +184,10 @@ def default_publisher_cmd(app: Path, python: str) -> list[str]:
     raise BenchError(f"no publisher found in {app}; pass --publisher CMD")
 
 
+def is_eos_record(obj: dict, stage: str) -> bool:
+    return obj.get("reason") in EOS_REASONS and obj.get("stage", stage) == stage
+
+
 def read_eos_record(path: Path, stage: str) -> Optional[dict]:
     """Last EOS metrics record for ``stage`` in a runtime JSONL file, if any."""
     if not path.is_file():
@@ -191,7 +198,7 @@ def read_eos_record(path: Path, stage: str) -> Optional[dict]:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if obj.get("reason") in EOS_REASONS and obj.get("stage", stage) == stage:
+        if is_eos_record(obj, stage):
             rec = obj
     return rec
 
@@ -215,12 +222,17 @@ def oracle_reference(app: Path, ref: str) -> Path:
     return path
 
 
+def oracle_spec(app: Path) -> dict:
+    """task.yaml's ``oracle:`` block. Its ``env`` is set for graded runs only."""
+    task = app / "task.yaml"
+    return dict(load_yaml(task).get("oracle") or {}) if task.is_file() else {}
+
+
 def grade(app: Path, run_dir: Path, ref: Path) -> dict:
-    """Compare the run's outputs with the reference, using task.yaml's ``oracle:`` block."""
+    """Compare the run's outputs with the reference."""
     from .oracle import compare_files
 
-    task = app / "task.yaml"
-    spec = dict(load_yaml(task).get("oracle") or {}) if task.is_file() else {}
+    spec = oracle_spec(app)
     outputs = run_dir / "outputs" / "outputs.npz"
     if not outputs.is_file():
         return {"pass": False, "mode": spec.get("mode"), "per_output": {}, "reference_path": str(ref),
@@ -237,7 +249,8 @@ def oracle_error(report: dict) -> str:
 def build_result(*, status: str, error: Optional[str], cfg: dict, run_dir: Path,
                  stage_names: list[str], records: dict, publisher: Optional[dict],
                  first_frame_t: Optional[float], done_t: Optional[float], wall_s: float,
-                 manifest: Optional[dict]) -> dict:
+                 manifest: Optional[dict], placed: Optional[dict] = None,
+                 latency_report: Optional[dict] = None) -> dict:
     published = int(publisher["frames"]) if publisher and "frames" in publisher else None
     first_rx = records.get(stage_names[0], {}).get("rx_items") if stage_names else None
     links = link_counts(stage_names, records)
@@ -253,11 +266,13 @@ def build_result(*, status: str, error: Optional[str], cfg: dict, run_dir: Path,
         "host": socket.gethostname(),
         "run_dir": str(run_dir),
         "stages": stage_names,
+        "nodes": placed or {},
         "frames_published": published,
         "loss_free": loss_free,
         "links": links,
         "e2e_s": e2e,
         "wall_s": wall_s,
+        "latency": latency_report,
         "publisher": publisher,
         "metrics": records,
         "outputs": manifest,
@@ -273,14 +288,26 @@ class _Proc:
                  on_line: Optional[Callable[[str], None]] = None):
         self.name = name
         self.log = log
-        self.p = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.p = self._start(cmd, cwd, env)
         self._t = threading.Thread(target=self._pump, args=(on_line,), daemon=True)
         self._t.start()
+
+    def _start(self, cmd, cwd, env) -> subprocess.Popen:
+        return subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+    def interrupt(self) -> None:
+        self.p.send_signal(signal.SIGINT)
+
+    def _take(self, line: str) -> bool:
+        """True if the line is for bench, not for the log."""
+        return False
 
     def _pump(self, on_line):
         with open(self.log, "w", encoding="utf-8") as f:
             for line in self.p.stdout:  # type: ignore[union-attr]
+                if self._take(line):
+                    continue
                 f.write(line)
                 f.flush()
                 if on_line:
@@ -299,11 +326,51 @@ class _Proc:
             return ""
 
 
+class _NodeProc(_Proc):
+    """A stage on another node, run by node_agent.py. Its metrics records arrive in ``records``."""
+
+    def __init__(self, name, cmd, cwd, env, log, on_line=None, *, node: str, python: str = sys.executable):
+        self.node, self.python = node, python
+        self.records: list[dict] = []
+        super().__init__(name, cmd, cwd, env, log, on_line)
+
+    def _start(self, cmd, cwd, env) -> subprocess.Popen:
+        p = subprocess.Popen(nodes.agent_command(self.node, "run", python=self.python), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        spec = {"cmd": cmd, "cwd": str(cwd), "env": nodes.portable_env(env), "metrics": env["DRAVA_METRICS_FILE"]}
+        try:
+            p.stdin.write(json.dumps(spec) + "\n")
+            p.stdin.flush()
+        except OSError:
+            pass  # ssh already failed; its message is in the log
+        return p
+
+    def interrupt(self) -> None:
+        # The agent stops the stage when stdin closes, also if bench itself dies.
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+
+    def _take(self, line: str) -> bool:
+        if not line.startswith(node_agent.METRICS_PREFIX):
+            return False
+        try:
+            self.records.append(json.loads(line[len(node_agent.METRICS_PREFIX):]))
+        except json.JSONDecodeError:
+            pass
+        return True
+
+    def eos_record(self) -> Optional[dict]:
+        found = [r for r in list(self.records) if is_eos_record(r, self.name)]
+        return found[-1] if found else None
+
+
 def stop_all(procs: list[_Proc], grace_s: float = 3.0) -> None:
     """SIGINT all at once, then kill whatever is still alive after grace_s."""
     live = [p for p in procs if p.alive()]
     for p in live:
-        p.p.send_signal(signal.SIGINT)
+        p.interrupt()
     end = time.monotonic() + grace_s
     for p in live:
         try:
@@ -375,7 +442,8 @@ def run_bench(opts: BenchOptions) -> dict:
 
     result = build_result(status=status, error=error, cfg=a["cfg"], run_dir=run_dir, stage_names=stage_names,
                           records=records, publisher=publisher_metrics, first_frame_t=a["marks"]["first_frame"],
-                          done_t=a["marks"]["done"], wall_s=time.monotonic() - t_start, manifest=manifest)
+                          done_t=a["marks"]["done"], wall_s=time.monotonic() - t_start, manifest=manifest,
+                          placed=a["placed"], latency_report=a["latency"])
     result["startup_retries"] = len(crashes)
     if crashes:
         result["startup_crashes"] = crashes
@@ -397,6 +465,41 @@ class _StartupCrash(BenchError):
     pass
 
 
+def _clock_offsets(placed: dict[str, str], here: str, python: str) -> dict[str, tuple[float, float]]:
+    return {n: nodes.clock_offset(n, python=python) for n in sorted(set(placed.values()) - {here})}
+
+
+def measure_latency(trace_file: Path, stage_names: list[str], records: dict, placed: dict[str, str], here: str,
+                    url: str, clocks: list[dict], python: str) -> Optional[dict]:
+    """Latency split for a finished run; nats-server must still be up, for the link probe."""
+    if not trace_file.is_file():
+        return None
+    offsets = {n: sum(c[n][0] for c in clocks) / len(clocks) for n in clocks[0]}
+    sizes = {s: round(records[s]["rx_bytes"] / records[s]["rx_items"]) for s in stage_names
+             if records.get(s, {}).get("rx_items") and "rx_bytes" in records[s]}
+    links, error = None, None
+    if len(sizes) == len(stage_names):
+        try:
+            one_way = {n: nodes.probe_link(None if n == here else n, url, sorted(set(sizes.values())), python=python)
+                       for n in {here, *placed.values()}}
+            # Every hop is sender -> server -> receiver.
+            senders = [here, *(placed[s] for s in stage_names)]
+            links = {s: one_way[a][sizes[s]] + one_way[placed[s]][sizes[s]] for a, s in zip(senders, stage_names)}
+        except (nodes.NodeError, subprocess.TimeoutExpired) as exc:
+            error = str(exc)
+    report = latency.split(latency.load_trace(trace_file), stage_names,
+                           {s: offsets.get(placed[s], 0.0) for s in stage_names}, links)
+    if report is None:
+        return None
+    for hop in report["hops"]:
+        hop["message_bytes"] = sizes.get(hop["to"])
+    report["clock"] = {n: {"offset_ms": off / 1e6, "error_ms": max(c[n][1] for c in clocks) / 1e6,
+                           "drift_ms": (clocks[-1][n][0] - clocks[0][n][0]) / 1e6} for n, off in offsets.items()}
+    if error:
+        report["error"] = error
+    return report
+
+
 def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> dict:
     """One try: nats, stages, publisher, wait for EOS, stop everything."""
     procs: list[_Proc] = []
@@ -406,12 +509,22 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
     cfg: dict = {}
     stage_names: list[str] = []
     status, error, crashed = "fail", None, False
+    here = nodes.short(socket.gethostname())
+    placed: dict[str, str] = {}
+    latency_report: Optional[dict] = None
 
     try:
         report = validate_report(cfg_path)
         if not report["ok"]:
             raise BenchError("invalid config: " + "; ".join(e["message"] for e in report["errors"]))
         cfg = apply_sets(load_yaml(cfg_path), opts.sets)
+        placed = nodes.placement(cfg, opts.nodes, here)
+        for n in sorted(set(placed.values())):
+            if looks_like_login(n):
+                raise BenchError(f"{n} is a login node; drava must not run there")
+        transport = cfg.get("transport") or {}
+        if set(placed.values()) - {here} and transport.get("type") == "nats":
+            transport["nats_url"] = nodes.reachable_url(str(transport.get("nats_url", "")), here)
         run_cfg = run_dir / "pipeline.yaml"
         run_cfg.write_text(dump_yaml(cfg) + "\n", encoding="utf-8")
         report = validate_report(run_cfg)
@@ -419,7 +532,6 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
             raise BenchError("invalid config after --set: " + "; ".join(e["message"] for e in report["errors"]))
         stage_names = report["stages"]
 
-        transport = (cfg.get("transport") or {})
         if transport.get("type", "socket") != "nats":
             raise BenchError("bench supports the nats transport only for now")
         nats_url = transport.get("nats_url", "nats://127.0.0.1:4222")
@@ -441,7 +553,10 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
             if not _wait(lambda: _port_open(host, port) or not nats.alive(), 20) or not nats.alive():
                 raise BenchError(f"nats-server did not start:\n{nats.tail()}")
 
-        base_env = {**DEFAULT_ENV, **os.environ, **opts.env}
+        clocks = [_clock_offsets(placed, here, opts.python)]
+
+        graded_env = {k: str(v) for k, v in (oracle_spec(app).get("env") or {}).items()} if opts.oracle else {}
+        base_env = {**DEFAULT_ENV, **os.environ, **graded_env, **opts.env}
         base_env["DRAVA_STAGE_CONFIG"] = str(run_cfg)
         base_env["DRAVA_OUTPUT_DIR"] = str(run_dir / "outputs")
         base_env["DRAVA_SINK_ARRAYS"] = "1" if opts.oracle else "0"
@@ -452,8 +567,17 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
                        DRAVA_METRICS_FILE=str(run_dir / f"metrics_{stage}.jsonl"))
             cmd = opts.app_cmds.get(stage) or default_stage_cmd(stage, app, opts.python)
             ev = ready[stage]
-            procs.append(_Proc(stage, cmd, app, env, run_dir / f"{stage}.log",
-                               lambda line, ev=ev: ev.set() if "JetStream ready:" in line else None))
+
+            def on_stage(line, ev=ev):
+                if "JetStream ready:" in line:
+                    ev.set()
+
+            log = run_dir / f"{stage}.log"
+            if placed[stage] == here:
+                procs.append(_Proc(stage, cmd, app, env, log, on_stage))
+            else:
+                procs.append(_NodeProc(stage, cmd, app, env, log, on_stage, node=placed[stage], python=opts.python))
+        remote = {p.name: p for p in procs if isinstance(p, _NodeProc)}
 
         def all_ready():
             return all(e.is_set() for e in ready.values()) or any(not p.alive() for p in procs)
@@ -487,7 +611,8 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
         while True:
             for s in stage_names:
                 if s not in records:
-                    rec = read_eos_record(run_dir / f"metrics_{s}.jsonl", s)
+                    rec = remote[s].eos_record() if s in remote else \
+                        read_eos_record(run_dir / f"metrics_{s}.jsonl", s)
                     if rec is not None:
                         records[s] = rec
                         if s == terminal:
@@ -513,18 +638,26 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
             time.sleep(0.05)
 
         status = "ok"
+        clocks.append(_clock_offsets(placed, here, opts.python))
+        if terminal in remote:  # written on another node; give the shared home a moment
+            _wait(lambda: (run_dir / "outputs" / "manifest.json").is_file(), 2)
+        latency_report = measure_latency(run_dir / "outputs" / latency.TRACE_NAME, stage_names, records, placed,
+                                         here, nats_url, clocks, opts.python)
     except _StartupCrash as exc:
         error, crashed = str(exc), True
-    except BenchError as exc:
+    except (BenchError, nodes.NodeError) as exc:
+        status = "fail" if status == "ok" else status
         error = str(exc)
     except Exception as exc:  # noqa: BLE001
+        status = "fail"
         error = f"{type(exc).__name__}: {exc}"
     finally:
         stop_all(procs)
         if nats is not None:
             nats.stop()
     return {"status": status, "error": error, "cfg": cfg, "stage_names": stage_names,
-            "records": records, "marks": marks, "startup_crash": crashed}
+            "records": records, "marks": marks, "startup_crash": crashed,
+            "placed": placed, "latency": latency_report}
 
 
 def summary(result: dict) -> str:
@@ -533,12 +666,18 @@ def summary(result: dict) -> str:
         return f"{head}\n    {result['error']}"
     e2e = f"{result['e2e_s']:.3f}" if result.get("e2e_s") is not None else "n/a"
     lines = [head, f"    frames={result['frames_published']} loss_free={result['loss_free']} e2e_s={e2e}"]
+    placed = result.get("nodes") or {}
     for s in result["stages"]:
         m = result["metrics"].get(s, {})
-        lines.append(f"    {s}: rx={m.get('rx_items')} fps={m.get('stage_total_fps')} "
+        lines.append(f"    {s}{' on ' + placed[s] if s in placed else ''}: rx={m.get('rx_items')} fps={m.get('stage_total_fps')} "
                      f"stage_s={m.get('stage_total_s')}")
     for x in result.get("links") or []:
         lines.append(f"    {x['from']} -> {x['to']}: sent={x['sent']} received={x['received']}")
+    lat = result.get("latency")
+    if lat:
+        parts = " + ".join(f"{k} {lat[k + '_ms']['mean']:.1f}" for k in ("compute", "transport", "queuing")
+                           if lat.get(k + "_ms"))
+        lines.append(f"    latency: mean {lat['total_ms']['mean']:.1f} ms = {parts}; p95 {lat['total_ms']['p95']:.1f} ms")
     if result.get("outputs"):
         o = result["outputs"]
         lines.append(f"    outputs: {o['frames_received']}/{o['frames_expected']} frames, "

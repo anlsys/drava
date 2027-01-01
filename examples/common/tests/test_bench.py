@@ -235,6 +235,7 @@ def test_run_bench_fake_pipeline_retries_startup_crash():
 
 _FAKE_SINK = """\
 if name == "stage2":
+    (metrics.parent / "graded_env").write_text(os.environ.get("KERNELS", "unset"))
     import numpy as np
     sys.path.insert(0, %r)
     from drava_common.sink import Sink
@@ -249,7 +250,7 @@ def test_run_bench_oracle_verdict_sets_status():
 
     app, srv = _fake_app(_FAKE_STAGE.replace("rec = {", _FAKE_SINK + "rec = {"))
     (app / "crashed").write_text("x")
-    (app / "task.yaml").write_text("oracle: {mode: allclose, rtol: 0, atol: 0.01}\n")
+    (app / "task.yaml").write_text("oracle:\n  env: {KERNELS: fixed}\n  mode: allclose\n  rtol: 0\n  atol: 0.01\n")
     for name, off in (("good", 0.001), ("bad", 0.1)):
         (app / name).mkdir()
         np.savez(app / name / "outputs.npz", x=np.arange(10.0) + off)
@@ -263,6 +264,7 @@ def test_run_bench_oracle_verdict_sets_status():
     assert got["bad"]["status"] == "fail" and "oracle failed: x" in got["bad"]["error"]
     saved = json.loads((app / "run_bad" / "result.json").read_text())
     assert saved["oracle"]["pass"] is False
+    assert (app / "run_good" / "graded_env").read_text() == "fixed"
     rec = ledger.make_record(saved, app_dir=app, source="bench", executor="local")
     assert rec["oracle"] == {"pass": False, "reference": str(app / "bad")}
 

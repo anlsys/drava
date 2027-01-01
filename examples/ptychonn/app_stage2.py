@@ -10,6 +10,7 @@ from pipeline_schema import decode_stage1_prediction
 # Make the shared examples/common package importable without installation.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
+from drava_common.latency import now  # noqa: E402
 from drava_common.sink import Sink  # noqa: E402
 
 
@@ -76,10 +77,14 @@ _sink = Sink()
 
 
 def func(frames, base_index) -> None:
+    t_start = now()
     try:
         for payload in frames:
             item = decode_stage1_prediction(payload)
             _sink.put_indexed(item["indices"], {"amp": item["pred_amp"], "phi": item["pred_phi"]})
+            trace = item["trace"]
+            if trace:
+                _sink.put_trace(item["indices"], trace["pub"], [*trace["hops"], ["stage2", t_start, now()]])
     except Exception as exc:
         drava.log(drava.DRAVA_VERBOSE_ERROR, f"[stage2] callback exception: {exc}")
         drava.log(drava.DRAVA_VERBOSE_ERROR, traceback.format_exc())

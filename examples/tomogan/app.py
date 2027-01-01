@@ -24,7 +24,8 @@ from config import (
 # Make the shared examples/common package importable without installation.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
-from drava_common.frame import unpack_frames  # noqa: E402
+from drava_common.frame import publish_times, unpack_frames  # noqa: E402
+from drava_common.latency import now  # noqa: E402
 from drava_common.sink import Sink  # noqa: E402
 
 
@@ -135,6 +136,7 @@ SINK = Sink()
 def func(frames, base_index) -> None:
     if not frames:
         return
+    t_start = now()
     indices, tensor = unpack_frames(frames, (FRAME_HEIGHT, FRAME_WIDTH, 1))
     pred = MODEL.predict(tensor, verbose=0).astype(np.float32)
     if pred.ndim != 4 or pred.shape[-1] != 1:
@@ -148,6 +150,7 @@ def func(frames, base_index) -> None:
     if SAVE_OUTPUT:
         keep["ns"] = tensor[..., 0]
     SINK.put_indexed(indices, keep)
+    SINK.put_trace(indices, publish_times(frames), [["stage1", t_start, now()]])
 
 
 def finalize(expected_frames) -> None:

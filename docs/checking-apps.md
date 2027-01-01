@@ -65,8 +65,8 @@ def finalize(expected_frames):
 drava.run(func, on_end_of_stream=finalize)
 ```
 
-The publisher puts the index there with `pack_frame(i, raw)`, an 8-byte
-header in front of the raw bytes.
+The publisher puts the index there with `pack_frame(i, raw)`, a 16-byte
+header (index and publish time) in front of the raw bytes.
 
 `manifest.json` records frames expected, received, missing, and duplicated.
 
@@ -89,6 +89,10 @@ cd examples/ptychonn && python reference.py drava_refs/real3600 --num-frames 360
 ./drava-pipeline bench examples/ptychonn --oracle drava_refs/real3600 \
     --set publisher.synthetic=false --set publisher.num_frames=3600
 ```
+
+`env:` in the `oracle:` block is set for graded runs only. PtychoNN uses it to
+turn off XLA's kernel autotuning, which otherwise changes the output a little
+from run to run; its `reference.py` does the same.
 
 The reference and the run must use the same frames. See [utils.md](utils.md#bench).
 

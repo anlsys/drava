@@ -2,7 +2,8 @@
 
 Writes are assignments guarded by a seen-mask, so JetStream redelivery is
 harmless, and a lock keeps parallel callbacks safe. ``close()`` writes
-``outputs.npz`` and ``manifest.json`` to ``$DRAVA_OUTPUT_DIR`` if set.
+``outputs.npz`` and ``manifest.json`` to ``$DRAVA_OUTPUT_DIR`` if set, plus
+``trace.npz`` if the app called ``put_trace``.
 ``DRAVA_SINK_ARRAYS=0`` leaves the per-frame arrays out of the file; bench
 sets it when there is no ``--oracle``, so timing runs don't pay for the write.
 """
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import numpy as np
+
+from .latency import TRACE_NAME
 
 OUTPUT_DIR_ENV = "DRAVA_OUTPUT_DIR"
 ARRAYS_ENV = "DRAVA_SINK_ARRAYS"
@@ -56,6 +59,7 @@ class Sink:
         self._arrays: dict[str, np.ndarray] = {}
         self._seen = np.zeros((0,), dtype=bool)
         self._results: dict[str, np.ndarray] = {}
+        self._trace: dict[str, np.ndarray] = {}
         self.duplicates = 0
 
     @property
@@ -101,6 +105,25 @@ class Sink:
             for name, a in arrs.items():
                 self._arrays[name][idx] = a
             self._seen[idx] = True
+
+    def put_trace(self, indices, publish_ns, hops) -> None:
+        """Record the frames' publish times and ``hops``: (stage, callback start, done), all in ns."""
+        idx = np.asarray(indices, dtype=np.int64)
+        if idx.size == 0:
+            return
+        cols = {"pub": np.asarray(publish_ns, dtype=np.int64)}
+        for stage, start, end in hops:
+            cols[f"start:{stage}"], cols[f"end:{stage}"] = start, end
+        need = int(idx.max()) + 1
+        with self._lock:
+            for name, value in cols.items():
+                col = self._trace.get(name)
+                if col is None or col.shape[0] < need:
+                    new = np.zeros((max(need, 2 * len(col) if col is not None else 1024),), dtype=np.int64)
+                    if col is not None:
+                        new[: col.shape[0]] = col
+                    col = self._trace[name] = new
+                col[idx] = value
 
     def put_result(self, name: str, value: Any) -> None:
         """Store a whole-stream result, e.g. a stitched image."""
@@ -152,6 +175,10 @@ class Sink:
                 payload = {k: v[:n] for k, v in self._arrays.items()} if self.save_arrays else {}
                 payload.update({f"result:{k}": v for k, v in self._results.items()})
                 np.savez(self.output_dir / "outputs.npz", **payload)
+                if self._trace:
+                    size = max(c.shape[0] for c in self._trace.values())
+                    np.savez(self.output_dir / TRACE_NAME,
+                             **{k: np.pad(c, (0, size - c.shape[0])) for k, c in self._trace.items()})
                 manifest["arrays_saved"] = self.save_arrays
                 manifest["write_s"] = time.monotonic() - t0
                 (self.output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

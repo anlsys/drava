@@ -18,6 +18,7 @@ _MODULES = [
     "test_bench.py",
     "test_ledger.py",
     "test_tune.py",
+    "test_nodes.py",
     "test_publisher.py",
     "test_cli.py",
     "test_examples_import.py",

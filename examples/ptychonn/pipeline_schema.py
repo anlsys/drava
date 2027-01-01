@@ -18,8 +18,12 @@ def encode_stage1_prediction(
         pred_amp: np.ndarray,
         pred_phi: np.ndarray,
         indices=None,
+        trace=None,
 ) -> bytes:
-    """``indices`` gives each frame's index when they are not simply ``start..end``."""
+    """``indices`` gives each frame's index when they are not simply ``start..end``.
+
+    ``trace`` is ``{"pub": [ns per frame], "hops": [[stage, start_ns, end_ns]]}``, for latency.
+    """
     amp = np.asarray(pred_amp, dtype=np.float32)
     phi = np.asarray(pred_phi, dtype=np.float32)
 
@@ -53,6 +57,8 @@ def encode_stage1_prediction(
     }
     if indices is not None:
         header["indices"] = indices
+    if trace is not None:
+        header["trace"] = trace
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
     if len(header_bytes) > (2 ** 32 - 1):
         raise ValueError("header too large")
@@ -105,4 +111,5 @@ def decode_stage1_prediction(payload: bytes) -> dict[str, Any]:
         "indices": header.get("indices") or list(range(int(header["start"]), int(header["end"]))),
         "pred_amp": amp,
         "pred_phi": phi,
+        "trace": header.get("trace"),
     }

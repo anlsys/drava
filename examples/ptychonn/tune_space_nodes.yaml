@@ -1,0 +1,16 @@
+# tune_space.yaml plus the node each stage runs on (49152 configs).
+#   ./drava-pipeline tune examples/ptychonn --space examples/ptychonn/tune_space_nodes.yaml --nodes gpu06,gpu07 --budget 64
+objective: e2e_s
+goal: min
+params:
+  env.DRAVA_INFER_BATCH: [128, 256, 512, 1024]
+  stages.stage1.runtime.threads: [4, 8, 12, 16]
+  stages.stage2.runtime.threads: [2, 4, 8, 12]
+  stages.stage1.runtime.callback_batch: [128, 256, 512, 1024]
+  stages.stage2.runtime.callback_batch: [32, 64, 128, 256]
+  publisher.rate_hz: [0, 1000, 2000, 4000]
+  fetch_timeout_ms:
+    set: [stages.stage1.ingress.fetch_timeout_ms, stages.stage2.ingress.fetch_timeout_ms]
+    values: [100, 200, 500]
+  stages.stage1.node: [0, 1]
+  stages.stage2.node: [0, 1]

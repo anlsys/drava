@@ -124,7 +124,7 @@ def test_frame_index_roundtrip_and_size_check():
     try:
         unpack_frames([data[0].tobytes()], (4, 5))
     except ValueError as exc:
-        assert "expected 88" in str(exc)
+        assert "expected 96" in str(exc)
     else:
         raise AssertionError("expected ValueError")
 

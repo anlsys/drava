@@ -1,6 +1,11 @@
 # 2-3x the largest difference the original model shows on an A100 when only
 # its batch size changes (16 to 1024).
 oracle:
+  # XLA times several convolution kernels at startup and keeps the fastest. The
+  # pick varies between runs and can move results by more than the tolerance.
+  # reference.py sets the same flag.
+  env:
+    XLA_FLAGS: "--xla_gpu_autotune_level=0"
   mode: allclose
   rtol: 0
   per_output:

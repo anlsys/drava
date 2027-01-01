@@ -162,6 +162,8 @@ def _bench_forward_args(args, sets=(), env=None) -> list[str]:
         out.append("--reuse-nats")
     if args.nats_command != "nats-server":
         out += ["--nats-command", args.nats_command]
+    if args.nodes:
+        out += ["--nodes", args.nodes]
     if getattr(args, "oracle", ""):
         out += ["--oracle", args.oracle]
     return out
@@ -227,6 +229,7 @@ def _make_runner(args, source: str = "bench", budget=None):
                 ready_timeout_s=args.ready_timeout,
                 reuse_nats=args.reuse_nats,
                 nats_command=args.nats_command,
+                nodes=[n.strip() for n in args.nodes.split(",") if n.strip()],
                 oracle=args.oracle or None,
             ))
     else:
@@ -739,6 +742,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--executor", default="local", help="local (default) or ssh:HOST")
         p.add_argument("--remote-node", default="",
                        help="With ssh:HOST, run on this node (e.g. one held by a job), reached from HOST")
+        p.add_argument("--nodes", default="", metavar="A,B",
+                       help="Nodes that `node: 0`, `node: 1`, ... mean in a stage's config. "
+                            "List the node bench runs on first")
         p.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
         p.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
         p.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")

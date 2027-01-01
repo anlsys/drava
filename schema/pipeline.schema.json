@@ -65,6 +65,7 @@
       "additionalProperties": true,
       "properties": {
         "name": {"type": "string", "description": "Stage name; matched against DRAVA_STAGE_NAME."},
+        "node": {"description": "Read by bench and tune, not by the runtime. Node this stage runs on: a host name, or an index into --nodes. Default: the node bench runs on."},
         "runtime": {
           "type": "object",
           "description": "Runtime knobs. Tune these here, never in code.",

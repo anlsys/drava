@@ -18,7 +18,8 @@ from pipeline_schema import encode_stage1_prediction
 # Make the shared examples/common package importable without installation.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
-from drava_common.frame import unpack_frames  # noqa: E402
+from drava_common.frame import publish_times, unpack_frames  # noqa: E402
+from drava_common.latency import now  # noqa: E402
 
 
 def configure_gpu_memory_growth() -> None:
@@ -59,7 +60,9 @@ def func(frames, base_index) -> None:
     The runtime strips the EOS marker and forwards it downstream automatically
     (egress.forward_eos in pipeline.yaml). Each payload carries its frame index.
     """
+    t_start = now()
     n = len(frames)
+    published = publish_times(frames).tolist()
     indices, tensor = unpack_frames(frames, FRAME_SHAPE, FRAME_DTYPE)
     pred_amp, pred_phi = model.predict(tensor, verbose=0)
     pred_amp_3d = pred_amp[..., 0]
@@ -75,6 +78,7 @@ def func(frames, base_index) -> None:
             pred_amp=pred_amp_3d[off:end],
             pred_phi=pred_phi_3d[off:end],
             indices=indices[off:end],
+            trace={"pub": published[off:end], "hops": [["stage1", t_start, now()]]},
         )
         rc = drava.publish_py(payload)
         if rc != drava.DRAVA_SUCCESS:
