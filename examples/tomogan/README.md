@@ -10,7 +10,7 @@ original files under `tf2/` and `dataset/` are unchanged; the new files (`app.py
 
 ### What the Drava wrapper does
 
-- `publisher_jetstream.py` publishes raw `float32` tomography frames from
+- `publisher_jetstream.py` publishes `float32` tomography frames, each with an 8-byte index, from
   `dataset/demo-dataset-real.h5:test_ns` into JetStream.
 - `publisher_socket.py` publishes the same data through the socket/FIFO transport.
 - `app.py` receives batched frames through Drava, loads the trained `.h5` model file, runs

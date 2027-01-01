@@ -20,12 +20,14 @@ from drava_common import (  # noqa: E402
     load_transport_config,
     write_publisher_metrics,
 )
+from drava_common.frame import pack_frame  # noqa: E402
 
 __all__ = [
     "load_transport_config",
     "load_publish_config",
     "write_publisher_metrics",
-    "load_dataset_payloads",
+    "load_frames",
+    "make_payload_generator",
 ]
 
 
@@ -48,14 +50,24 @@ def load_publish_config():
     return rate_hz, num_frames
 
 
-def load_dataset_payloads():
+def load_frames():
+    """The frames the publisher cycles through, shape ``(N, H, W)``, float32."""
     if not DATASET_PATH.exists():
         raise RuntimeError(f"TomoGAN dataset not found: {DATASET_PATH}")
     with h5py.File(DATASET_PATH, "r") as h5fd:
         frames = h5fd[TEST_INPUT_KEY][:].astype(np.float32)
-    payloads = [frame.tobytes(order="C") for frame in frames]
-    if not payloads:
+    if not len(frames):
         raise RuntimeError(
             f"No frames found in dataset {DATASET_PATH}:{TEST_INPUT_KEY}"
         )
-    return payloads
+    return frames
+
+
+def make_payload_generator():
+    payloads = [frame.tobytes(order="C") for frame in load_frames()]
+    n_frames = len(payloads)
+
+    def next_payload(i):
+        return pack_frame(i, payloads[i % n_frames])
+
+    return next_payload

@@ -18,6 +18,7 @@ from drava_common import (  # noqa: E402
     load_transport_config,
     write_publisher_metrics,
 )
+from drava_common.frame import pack_frame  # noqa: E402
 
 DATA_DIR = "PtychoNN_data_partial"
 FRAME_SHAPE = (64, 64, 1)
@@ -28,6 +29,7 @@ __all__ = [
     "load_transport_config",
     "load_publish_config",
     "write_publisher_metrics",
+    "load_frames",
     "make_payload_generator",
 ]
 
@@ -37,24 +39,19 @@ def load_publish_config():
     return _load_publish_config()
 
 
-def make_payload_generator(synthetic_mode):
+def load_frames(synthetic_mode):
+    """The frames the publisher cycles through, shape ``(N, 64, 64, 1)``, float32."""
     if synthetic_mode:
         rng = np.random.default_rng(SYNTHETIC_SEED)
-        synthetic_frames = rng.random(
-            (SYNTHETIC_POOL_SIZE, *FRAME_SHAPE), dtype=np.float32
-        )
-        payloads = [frame.tobytes(order="C") for frame in synthetic_frames]
+        return rng.random((SYNTHETIC_POOL_SIZE, *FRAME_SHAPE), dtype=np.float32)
+    return np.load(f"{DATA_DIR}/X_test.npy").astype("float32")
 
-        def next_payload(i):
-            return payloads[i % SYNTHETIC_POOL_SIZE]
 
-        return next_payload
-
-    x_test = np.load(f"{DATA_DIR}/X_test.npy").astype("float32")
-    payloads = [frame.tobytes(order="C") for frame in x_test]
+def make_payload_generator(synthetic_mode):
+    payloads = [frame.tobytes(order="C") for frame in load_frames(synthetic_mode)]
     n_frames = len(payloads)
 
     def next_payload(i):
-        return payloads[i % n_frames]
+        return pack_frame(i, payloads[i % n_frames])
 
     return next_payload

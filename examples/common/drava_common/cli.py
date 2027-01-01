@@ -162,6 +162,8 @@ def _bench_forward_args(args, sets=(), env=None) -> list[str]:
         out.append("--reuse-nats")
     if args.nats_command != "nats-server":
         out += ["--nats-command", args.nats_command]
+    if getattr(args, "oracle", ""):
+        out += ["--oracle", args.oracle]
     return out
 
 
@@ -225,6 +227,7 @@ def _make_runner(args, source: str = "bench", budget=None):
                 ready_timeout_s=args.ready_timeout,
                 reuse_nats=args.reuse_nats,
                 nats_command=args.nats_command,
+                oracle=args.oracle or None,
             ))
     else:
         raise BenchError(f"unknown executor {args.executor!r} (use local or ssh:HOST)")
@@ -739,6 +742,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--remote-repo", default="~/drava", help="Drava checkout on the remote host")
         p.add_argument("--remote-setup", default="", help="Remote script to source first (modules, venv)")
         p.add_argument("--no-sync", action="store_true", help="Don't copy the app to the remote host")
+        p.add_argument("--oracle", default="", metavar="REF",
+                       help="Compare outputs with REF (from the app's reference.py; relative to APP, "
+                            "on the machine that runs the pipeline)")
         p.add_argument("--ledger", default="",
                        help="Run ledger (default: $DRAVA_LEDGER or APP/drava_runs/ledger.jsonl)")
         p.add_argument("--no-ledger", action="store_true", help=argparse.SUPPRESS)

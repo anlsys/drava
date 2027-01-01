@@ -284,6 +284,8 @@ async def publish_stream(
             if sleep_s > 0:
                 await asyncio.sleep(sleep_s)
             next_t += period
+        else:
+            await asyncio.sleep(0)  # let sends start before the whole window is built
 
     await flush()
     eos_payload = EOS_PREFIX + str(sent_count).encode("ascii")

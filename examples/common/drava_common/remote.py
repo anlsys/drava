@@ -22,10 +22,13 @@ from typing import Optional
 from .bench import RUNS_DIRNAME, BenchError, looks_like_login
 from .tune import TUNE_DIRNAME
 
+REFS_DIRNAME = "drava_refs"
+# outputs.npz can be gigabytes and is graded where it was written, so it stays there.
+_FETCH_EXCLUDES = ["--exclude=nats-store/", "--exclude=outputs.npz"]
 # Synced next to the app so the remote runs the same tooling.
 _TOOLING = ["examples/common/", "schema/", "drava-pipeline"]
-_EXCLUDES = [f"--exclude={RUNS_DIRNAME}/", f"--exclude={TUNE_DIRNAME}/", "--exclude=__pycache__/",
-             "--exclude=*.pyc", "--exclude=.DS_Store"]
+_EXCLUDES = [f"--exclude={RUNS_DIRNAME}/", f"--exclude={TUNE_DIRNAME}/", f"--exclude={REFS_DIRNAME}/",
+             "--exclude=__pycache__/", "--exclude=*.pyc", "--exclude=.DS_Store"]
 _SAFE = re.compile(r"^[A-Za-z0-9_./~$-]+$")
 
 
@@ -114,7 +117,7 @@ def plan(opts: RemoteOptions, app_dir: Path, bench_args: list[str],
     cmds.append(ssh_command(opts, _remote_cli(
         opts, ["bench", app_rel, "--executor", "local", "--run-dir", run_rel, *bench_args])))
     local_run = app / RUNS_DIRNAME / stamp
-    cmds.append(["rsync", "-az", "--exclude=nats-store/", f"{opts.host}:{repo}/{run_rel}/", f"{local_run}/"])
+    cmds.append(["rsync", "-az", *_FETCH_EXCLUDES, f"{opts.host}:{repo}/{run_rel}/", f"{local_run}/"])
     return cmds, local_run, run_rel
 
 
@@ -157,7 +160,7 @@ def plan_tune(opts: RemoteOptions, app_dir: Path, space_file: Path, tune_args: l
         "tune", app_rel, "--executor", "local", "--space", f"{out_rel}/space.yaml",
         "--out-dir", out_rel, "--ledger", f"{out_rel}/ledger.jsonl", *tune_args])))
     local_out = app / TUNE_DIRNAME / name
-    cmds.append(["rsync", "-az", "--exclude=nats-store/", f"{opts.host}:{repo}/{out_rel}/", f"{local_out}/"])
+    cmds.append(["rsync", "-az", *_FETCH_EXCLUDES, f"{opts.host}:{repo}/{out_rel}/", f"{local_out}/"])
     return cmds, local_out, out_rel
 
 

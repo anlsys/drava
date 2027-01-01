@@ -137,7 +137,7 @@ def build_run_config(base_config: dict, run_tag: str, nats_url: str, batch_size:
     ingress["stream"] = f"FRAMES_{run_tag}"
     ingress["subject"] = f"frames.raw.{run_tag}"
     ingress["durable"] = f"drava_tomogan_stage1_{run_tag}"
-    ingress["fetch_batch"] = batch_size
+    ingress["fetch_batch"] = min(batch_size, 8)  # see pipeline.yaml
     if timeout_ms is not None:
         ingress["fetch_timeout_ms"] = timeout_ms
     stage["ingress"] = ingress

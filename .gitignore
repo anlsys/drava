@@ -245,6 +245,7 @@ bench_logs/
 bench_logs_*/
 drava_runs/
 drava_tune/
+drava_refs/
 tune_logs_*/
 tune_ytopt_*/
 experiments/results/

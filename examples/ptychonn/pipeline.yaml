@@ -46,7 +46,8 @@ stages:
       stream: PREDICTIONS
       subject: frames.stage1
       durable: drava_stage2
-      fetch_batch: 256
+      # nats.c drops messages past 64 MB pending; these are about 0.5 MB.
+      fetch_batch: 64
       fetch_timeout_ms: 500
       # For socket transport, use:
       # socket_path: /tmp/drava_stage2_in

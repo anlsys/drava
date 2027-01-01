@@ -77,6 +77,12 @@ def app_hash(app_dir) -> str:
     return h.hexdigest()[:12]
 
 
+def _verdict(report) -> Optional[dict]:
+    if not report:
+        return None
+    return {"pass": report["pass"], "reference": report.get("reference_path")}
+
+
 def make_record(result: dict, *, app_dir, source: str, executor: str,
                 sets=(), env=None) -> dict:
     err = result.get("error")
@@ -93,7 +99,7 @@ def make_record(result: dict, *, app_dir, source: str, executor: str,
         "e2e_s": result.get("e2e_s"),
         "frames": result.get("frames_published"),
         "wall_s": result.get("wall_s"),
-        "oracle": result.get("oracle"),
+        "oracle": _verdict(result.get("oracle")),
         "sets": list(sets),
         "env": dict(env or {}),
         "error": err.strip().splitlines()[0] if err else None,

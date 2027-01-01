@@ -1,0 +1,14 @@
+# 2-3x the largest difference the original model shows on an A100 when only
+# its batch size changes (16 to 1024).
+oracle:
+  mode: allclose
+  rtol: 0
+  per_output:
+    amp:
+      atol: 4.0e-4
+    phi:
+      atol: 2.0e-2
+    stitched_amp:
+      atol: 4.0e-5
+    stitched_phi:
+      atol: 1.2e-3

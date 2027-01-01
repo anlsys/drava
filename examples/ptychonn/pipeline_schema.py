@@ -17,7 +17,9 @@ def encode_stage1_prediction(
         n_total: int,
         pred_amp: np.ndarray,
         pred_phi: np.ndarray,
+        indices=None,
 ) -> bytes:
+    """``indices`` gives each frame's index when they are not simply ``start..end``."""
     amp = np.asarray(pred_amp, dtype=np.float32)
     phi = np.asarray(pred_phi, dtype=np.float32)
 
@@ -25,7 +27,11 @@ def encode_stage1_prediction(
         raise ValueError(f"shape mismatch: amp={amp.shape}, phi={phi.shape}")
     if amp.ndim != 3:
         raise ValueError(f"expected (B,H,W), got shape={amp.shape}")
-    if (end - start) != amp.shape[0]:
+    if indices is not None:
+        indices = [int(i) for i in indices]
+        if len(indices) != amp.shape[0]:
+            raise ValueError(f"got {len(indices)} indices for batch={amp.shape[0]}")
+    elif (end - start) != amp.shape[0]:
         raise ValueError(
             f"batch range mismatch: range={end - start}, batch={amp.shape[0]}"
         )
@@ -45,6 +51,8 @@ def encode_stage1_prediction(
         "amp_nbytes": len(amp_bytes),
         "phi_nbytes": len(phi_bytes),
     }
+    if indices is not None:
+        header["indices"] = indices
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
     if len(header_bytes) > (2 ** 32 - 1):
         raise ValueError("header too large")
@@ -94,6 +102,7 @@ def decode_stage1_prediction(payload: bytes) -> dict[str, Any]:
         "start": int(header["start"]),
         "end": int(header["end"]),
         "n_total": int(header["n_total"]),
+        "indices": header.get("indices") or list(range(int(header["start"]), int(header["end"]))),
         "pred_amp": amp,
         "pred_phi": phi,
     }

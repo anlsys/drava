@@ -3,6 +3,8 @@
 Writes are assignments guarded by a seen-mask, so JetStream redelivery is
 harmless, and a lock keeps parallel callbacks safe. ``close()`` writes
 ``outputs.npz`` and ``manifest.json`` to ``$DRAVA_OUTPUT_DIR`` if set.
+``DRAVA_SINK_ARRAYS=0`` leaves the per-frame arrays out of the file; bench
+sets it when there is no ``--oracle``, so timing runs don't pay for the write.
 """
 
 from __future__ import annotations
@@ -10,12 +12,14 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import numpy as np
 
 OUTPUT_DIR_ENV = "DRAVA_OUTPUT_DIR"
+ARRAYS_ENV = "DRAVA_SINK_ARRAYS"
 
 
 def as_arrays(value: Any) -> dict[str, np.ndarray]:
@@ -47,11 +51,16 @@ class Sink:
     def __init__(self, output_dir: Optional[str | Path] = None):
         env_dir = os.getenv(OUTPUT_DIR_ENV, "")
         self.output_dir = Path(output_dir) if output_dir else (Path(env_dir) if env_dir else None)
+        self._want_arrays = os.getenv(ARRAYS_ENV, "1") != "0"
         self._lock = threading.Lock()
         self._arrays: dict[str, np.ndarray] = {}
         self._seen = np.zeros((0,), dtype=bool)
         self._results: dict[str, np.ndarray] = {}
         self.duplicates = 0
+
+    @property
+    def save_arrays(self) -> bool:
+        return self.output_dir is not None and self._want_arrays
 
     def _grow(self, n: int, template: dict[str, np.ndarray]) -> None:
         cur = self._seen.shape[0]
@@ -108,6 +117,8 @@ class Sink:
 
     def arrays(self, frames: Optional[int] = None) -> dict[str, np.ndarray]:
         n = frames if frames is not None else self._extent()
+        with self._lock:
+            self._grow(n, {})  # missing tail frames read as zeros
         return {k: v[:n] for k, v in self._arrays.items()}
 
     def results(self) -> dict[str, np.ndarray]:
@@ -134,11 +145,15 @@ class Sink:
         with self._lock:
             manifest = self.manifest(frames_expected)
             if self.output_dir is not None:
+                t0 = time.monotonic()
                 self.output_dir.mkdir(parents=True, exist_ok=True)
                 n = manifest["frames_expected"]
-                payload = {k: v[:n] for k, v in self._arrays.items()}
+                self._grow(n, {})
+                payload = {k: v[:n] for k, v in self._arrays.items()} if self.save_arrays else {}
                 payload.update({f"result:{k}": v for k, v in self._results.items()})
                 np.savez(self.output_dir / "outputs.npz", **payload)
+                manifest["arrays_saved"] = self.save_arrays
+                manifest["write_s"] = time.monotonic() - t0
                 (self.output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return manifest
 

@@ -49,14 +49,14 @@ matter:
 
 ```python
 import drava
+from drava_common.frame import unpack_frames
 from drava_common.sink import Sink
 
 sink = Sink()   # writes to $DRAVA_OUTPUT_DIR on close
 
 def func(frames, base_index):
-    for raw in frames:
-        start, amp = decode(raw)           # frame index comes from the payload
-        sink.put(start, {"amp": amp})
+    indices, x = unpack_frames(frames, (64, 64, 1))   # frame index comes from the payload
+    sink.put_indexed(indices, {"amp": model.predict(x)})
 
 def finalize(expected_frames):
     sink.put_result("stitched", stitch(sink.arrays(expected_frames)["amp"]))
@@ -64,6 +64,9 @@ def finalize(expected_frames):
 
 drava.run(func, on_end_of_stream=finalize)
 ```
+
+The publisher puts the index there with `pack_frame(i, raw)`, an 8-byte
+header in front of the raw bytes.
 
 `manifest.json` records frames expected, received, missing, and duplicated.
 
@@ -77,6 +80,17 @@ and write it with a `Sink` (or `np.savez`). Then:
 Modes: `exact`, `allclose`, `psnr` (`--threshold` in dB), `accuracy`
 (`--threshold` as a fraction). Settings can also come from a `task.yaml`
 with an `oracle:` block (`--task task.yaml`).
+
+To check a run as part of `bench`, keep the script that makes the reference in
+the app (`reference.py`) and the settings in the app's `task.yaml`:
+
+```shell
+cd examples/ptychonn && python reference.py drava_refs/real3600 --num-frames 3600 && cd ../..
+./drava-pipeline bench examples/ptychonn --oracle drava_refs/real3600 \
+    --set publisher.synthetic=false --set publisher.num_frames=3600
+```
+
+The reference and the run must use the same frames. See [utils.md](utils.md#bench).
 
 ## status
 

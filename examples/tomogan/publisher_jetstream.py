@@ -18,18 +18,14 @@ from drava_common import (  # noqa: E402
 )
 # TomoGAN's load_publish_config returns (rate_hz, num_frames) — no synthetic
 # mode — and defaults num_frames to the dataset size.
-from publisher_util import load_dataset_payloads, load_publish_config  # noqa: E402
+from publisher_util import load_publish_config, make_payload_generator  # noqa: E402
 
 
 async def main():
     nats_url, stream, subject = load_transport_config()
     rate_hz, num_frames = load_publish_config()
 
-    payloads = load_dataset_payloads()
-    n = len(payloads)
-
-    def next_payload(i):
-        return payloads[i % n]
+    next_payload = make_payload_generator()
 
     js = await connect_jetstream(nats_url, stream, subject)
     await publish_stream(js, subject, next_payload, num_frames, rate_hz=rate_hz)

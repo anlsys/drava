@@ -19,7 +19,7 @@ _REPO = Path(__file__).resolve().parents[3]
 _REPO_TMP = _REPO / ".scratch" / "tests_bench"
 _REPO_TMP.mkdir(parents=True, exist_ok=True)
 
-from drava_common import bench, cli, remote  # noqa: E402
+from drava_common import bench, cli, ledger, remote  # noqa: E402
 from drava_common.bench import (  # noqa: E402
     BenchError,
     BenchOptions,
@@ -196,7 +196,8 @@ open(os.environ["DRAVA_PUBLISHER_METRICS_FILE"], "w").write(json.dumps({"frames"
 """
 
 
-def test_run_bench_fake_pipeline_retries_startup_crash():
+def _fake_app(stage_code):
+    """App dir with fake stages on a listening port; returns (app, socket)."""
     import socket
 
     app = _tmp()
@@ -212,8 +213,13 @@ def test_run_bench_fake_pipeline_retries_startup_crash():
         "    ingress: {stream: A, subject: a, durable: d1}\n    egress: {stream: B, subject: b}\n"
         "  - name: stage2\n    runtime: {threads: 2}\n"
         "    ingress: {stream: B, subject: b, durable: d2}\n    egress: {forward_eos: false}\n" % port)
-    (app / "app.py").write_text(_FAKE_STAGE)
+    (app / "app.py").write_text(stage_code)
     (app / "publisher.py").write_text(_FAKE_PUB)
+    return app, srv
+
+
+def test_run_bench_fake_pipeline_retries_startup_crash():
+    app, srv = _fake_app(_FAKE_STAGE)
     try:
         r = run_bench(BenchOptions(app_dir=app, run_dir=app / "run", reuse_nats=True, timeout_s=10,
                                    env={"CRASH_ONCE": str(app / "crashed")}))
@@ -224,6 +230,52 @@ def test_run_bench_fake_pipeline_retries_startup_crash():
     assert (app / "run" / "startup_crash_1" / "stage1.log").read_text().startswith("free()")
     assert r["loss_free"] is True and r["links"][0]["sent"] == r["links"][0]["received"] == 10
     assert r["e2e_s"] is not None and r["e2e_s"] > 0
+    assert "oracle" not in r
+
+
+_FAKE_SINK = """\
+if name == "stage2":
+    import numpy as np
+    sys.path.insert(0, %r)
+    from drava_common.sink import Sink
+    sink = Sink()
+    sink.put(0, {"x": np.arange(10.0)})
+    sink.close(10)
+""" % str(_REPO / "examples" / "common")
+
+
+def test_run_bench_oracle_verdict_sets_status():
+    import numpy as np
+
+    app, srv = _fake_app(_FAKE_STAGE.replace("rec = {", _FAKE_SINK + "rec = {"))
+    (app / "crashed").write_text("x")
+    (app / "task.yaml").write_text("oracle: {mode: allclose, rtol: 0, atol: 0.01}\n")
+    for name, off in (("good", 0.001), ("bad", 0.1)):
+        (app / name).mkdir()
+        np.savez(app / name / "outputs.npz", x=np.arange(10.0) + off)
+    try:
+        got = {ref: run_bench(BenchOptions(app_dir=app, run_dir=app / f"run_{ref}", reuse_nats=True, timeout_s=10,
+                                           env={"CRASH_ONCE": str(app / "crashed")}, oracle=ref))
+               for ref in ("good", "bad")}
+    finally:
+        srv.close()
+    assert got["good"]["status"] == "ok" and got["good"]["oracle"]["pass"], got["good"]["error"]
+    assert got["bad"]["status"] == "fail" and "oracle failed: x" in got["bad"]["error"]
+    saved = json.loads((app / "run_bad" / "result.json").read_text())
+    assert saved["oracle"]["pass"] is False
+    rec = ledger.make_record(saved, app_dir=app, source="bench", executor="local")
+    assert rec["oracle"] == {"pass": False, "reference": str(app / "bad")}
+
+
+def test_run_bench_missing_reference_stops_before_running():
+    app = _tmp()
+    try:
+        run_bench(BenchOptions(app_dir=app, run_dir=app / "run", oracle="nope"))
+    except BenchError as exc:
+        assert "no reference" in str(exc)
+    else:
+        raise AssertionError("expected BenchError")
+    assert not (app / "run").exists()
 
 
 def test_remote_plan_commands():
@@ -376,9 +428,10 @@ def test_cli_rejects_remote_node_without_ssh():
 def test_cli_forwards_bench_flags_and_rejects_unknown_executor():
     args = cli.build_parser().parse_args([
         "bench", str(PTYCHONN), "--set", "a.b=1", "--app-cmd", "stage1=python app.py",
-        "--timeout", "60", "--executor", "ssh:jlse"])
+        "--timeout", "60", "--executor", "ssh:jlse", "--oracle", "drava_refs/r"])
     fwd = cli._bench_forward_args(args)
     assert fwd[:4] == ["--app-cmd", "stage1=python app.py", "--set", "a.b=1"]
+    assert fwd[fwd.index("--oracle") + 1] == "drava_refs/r"
     assert "--timeout" in fwd and "--executor" not in fwd
     bad = cli.build_parser().parse_args(["bench", str(PTYCHONN), "--executor", "slurm"])
     with contextlib.redirect_stderr(io.StringIO()):

@@ -1,7 +1,9 @@
 """Compare pipeline outputs with reference outputs from the original code.
 
 Spec keys: ``mode`` (exact | allclose | psnr | accuracy), ``rtol``, ``atol``,
-``threshold``, ``outputs`` (subset of names), ``permutation_invariant``.
+``threshold``, ``outputs`` (subset of names), ``permutation_invariant``, and
+``per_output`` (``{name: {atol: ...}}``, overrides for one
+output; whole-stream results go by their plain name).
 """
 
 from __future__ import annotations
@@ -68,11 +70,15 @@ def compare(outputs: dict[str, np.ndarray], reference: dict[str, np.ndarray],
             spec: Optional[dict] = None) -> dict:
     spec = dict(spec or {})
     mode = spec.get("mode", "allclose")
+    overrides = spec.pop("per_output", None) or {}
     names = list(spec.get("outputs") or reference.keys())
     report: dict[str, Any] = {"pass": False, "mode": mode, "per_output": {}, "errors": []}
     if mode not in MODES:
         report["errors"].append(f"unknown oracle mode '{mode}' (use one of {MODES})")
         return report
+    unknown = sorted(set(overrides) - {n.removeprefix("result:") for n in names})
+    if unknown:
+        report["errors"].append(f"per_output names not in the reference: {unknown}")
     if not names:
         report["errors"].append("reference has no outputs to compare")
         return report
@@ -82,7 +88,8 @@ def compare(outputs: dict[str, np.ndarray], reference: dict[str, np.ndarray],
         elif name not in outputs:
             report["errors"].append(f"'{name}' missing from pipeline outputs (have: {sorted(outputs)})")
         else:
-            report["per_output"][name] = _compare_one(np.asarray(outputs[name]), np.asarray(reference[name]), spec)
+            report["per_output"][name] = _compare_one(np.asarray(outputs[name]), np.asarray(reference[name]),
+                                                       {**spec, **(overrides.get(name.removeprefix("result:")) or {})})
     report["pass"] = not report["errors"] and all(r["passed"] for r in report["per_output"].values())
     return report
 

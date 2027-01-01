@@ -1,4 +1,5 @@
-import threading
+import os
+import sys
 from pathlib import Path
 
 import drava
@@ -9,7 +10,6 @@ import tensorflow as tf
 from config import (
     DATASET_PATH,
     DRAVA_INFER_BATCH,
-    FRAME_BYTES,
     FRAME_HEIGHT,
     FRAME_WIDTH,
     MODEL_PATH,
@@ -20,6 +20,12 @@ from config import (
     TEST_TARGET_KEY,
     save2img,
 )
+
+# Make the shared examples/common package importable without installation.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
+
+from drava_common.frame import unpack_frames  # noqa: E402
+from drava_common.sink import Sink  # noqa: E402
 
 
 def configure_gpu_memory_growth() -> None:
@@ -77,23 +83,7 @@ def load_ground_truth(n_expected: int):
     return gt[:n_expected].astype(np.float32)
 
 
-def write_output(chunks, n_expected: int) -> None:
-    if not chunks:
-        raise RuntimeError("No inference results were collected before finalization")
-
-    chunks = sorted(chunks, key=lambda item: item[0])
-    noisy = np.concatenate([chunk[1] for chunk in chunks], axis=0)
-    denoised = np.concatenate([chunk[2] for chunk in chunks], axis=0)
-
-    if noisy.shape[0] != denoised.shape[0]:
-        raise RuntimeError(
-            f"input/output frame mismatch: noisy={noisy.shape[0]}, denoised={denoised.shape[0]}"
-        )
-    if n_expected and noisy.shape[0] != n_expected:
-        raise RuntimeError(
-            f"received {noisy.shape[0]} frames but EOS declared {n_expected}"
-        )
-
+def write_output(noisy, denoised) -> None:
     gt = load_ground_truth(noisy.shape[0])
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(OUTPUT_PATH, "w") as h5fd:
@@ -134,67 +124,47 @@ def write_output(chunks, n_expected: int) -> None:
         )
 
 
-def finalize_without_output(n_expected: int, processed_frames: int) -> None:
-    if n_expected and processed_frames != n_expected:
-        raise RuntimeError(
-            f"received {processed_frames} frames but EOS declared {n_expected}"
-        )
-    drava.log(
-        drava.DRAVA_VERBOSE_INFO,
-        f"Benchmark finalize without output: processed_frames={processed_frames}",
-    )
-
-
 configure_gpu_memory_growth()
 drava.log(drava.DRAVA_VERBOSE_INFO, f"Built with CUDA: {tf.test.is_built_with_cuda()}")
 MODEL = load_model_or_raise()
 warmup_model(MODEL)
 
-# The runtime strips the EOS marker and drives end-of-stream via the
-# on_end_of_stream hook, so this app only tracks its own result chunks. The lock
-# guards the shared result list because callbacks run in parallel
-# (callback_serialize: false); base_index removes the need for a frame counter.
-_results_lock = threading.Lock()
-_chunks = []
-_processed_frames = 0
+SINK = Sink()
 
 
 def func(frames, base_index) -> None:
-    global _processed_frames
     if not frames:
         return
-
-    batch_size = len(frames)
-    for raw in frames:
-        if len(raw) != FRAME_BYTES:
-            raise ValueError(f"payload mismatch: got {len(raw)} bytes, expected {FRAME_BYTES}")
-
-    tensor = np.frombuffer(b"".join(frames), dtype=np.float32).reshape(
-        (batch_size, FRAME_HEIGHT, FRAME_WIDTH, 1),
-        order="C",
-    )
+    indices, tensor = unpack_frames(frames, (FRAME_HEIGHT, FRAME_WIDTH, 1))
     pred = MODEL.predict(tensor, verbose=0).astype(np.float32)
     if pred.ndim != 4 or pred.shape[-1] != 1:
         raise RuntimeError(f"unexpected model output shape: {pred.shape}")
 
-    with _results_lock:
-        if SAVE_OUTPUT:
-            noisy = tensor[..., 0].copy()
-            denoised = pred[..., 0].copy()
-            _chunks.append((base_index, noisy, denoised))
-        _processed_frames += batch_size
+    # Frames are 4 MB each: keep only what will be written. The sink counts
+    # the indices either way.
+    keep = {}
+    if SAVE_OUTPUT or SINK.save_arrays:
+        keep["dn"] = pred[..., 0]
+    if SAVE_OUTPUT:
+        keep["ns"] = tensor[..., 0]
+    SINK.put_indexed(indices, keep)
 
 
 def finalize(expected_frames) -> None:
     """Runtime end-of-stream hook: write output once the stream drains."""
-    with _results_lock:
-        chunks = list(_chunks)
-        processed_frames = int(_processed_frames)
-    n_expected = int(expected_frames)
+    manifest = SINK.close(expected_frames)
+    if not manifest["complete"]:
+        raise RuntimeError(
+            f"received {manifest['frames_received']} frames but EOS declared {expected_frames}"
+        )
     if SAVE_OUTPUT:
-        write_output(chunks, n_expected)
+        arrays = SINK.arrays(manifest["frames_expected"])
+        write_output(arrays["ns"], arrays["dn"])
     else:
-        finalize_without_output(n_expected, processed_frames)
+        drava.log(
+            drava.DRAVA_VERBOSE_INFO,
+            f"Benchmark finalize without output: processed_frames={manifest['frames_received']}",
+        )
 
 
 drava.run(func, on_end_of_stream=finalize)

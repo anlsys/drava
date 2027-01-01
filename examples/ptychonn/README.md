@@ -69,7 +69,7 @@ JetStream → (pull) → Drava → (push) → app.py
 
 1. Publisher [publisher_jetstream.py](publisher_jetstream.py):
     - Loads `X_test.npy`.
-    - Publishes each frame as raw `float32` bytes (`64x64x1`, row-major) to `frames.raw`.
+    - Publishes each frame to `frames.raw` as an 8-byte frame index plus raw `float32` bytes (`64x64x1`, row-major).
 2. Transport Layer (JetStream + Drava runtime):
     - JetStream provides a reliable messaging backend.
     - Drava receives the raw message from the JetStream device.

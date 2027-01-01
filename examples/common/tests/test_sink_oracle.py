@@ -5,6 +5,7 @@ Run: python examples/common/tests/test_sink_oracle.py
 import contextlib
 import io
 import json
+import os
 import random
 import sys
 import tempfile
@@ -20,6 +21,7 @@ _REPO_TMP = _REPO / ".scratch" / "tests_sink_oracle"
 _REPO_TMP.mkdir(parents=True, exist_ok=True)
 
 from drava_common import cli, oracle  # noqa: E402
+from drava_common.frame import pack_frame, unpack_frames  # noqa: E402
 from drava_common.sink import Sink, load_outputs  # noqa: E402
 
 
@@ -89,6 +91,44 @@ def test_sink_close_writes_outputs_and_manifest():
     assert json.loads((d / "manifest.json").read_text())["frames_received"] == 6
 
 
+def test_sink_pads_missing_tail_with_zeros():
+    d = Path(tempfile.mkdtemp(dir=_REPO_TMP))
+    sink = Sink(output_dir=d)
+    sink.put(0, {"x": np.ones((4, 2))})
+    assert sink.arrays(100)["x"].shape == (100, 2)
+    sink.close(200)
+    assert load_outputs(d)[0]["x"].shape == (200, 2)
+
+
+def test_sink_without_arrays_still_counts_and_saves_results():
+    d = Path(tempfile.mkdtemp(dir=_REPO_TMP))
+    os.environ["DRAVA_SINK_ARRAYS"] = "0"
+    try:
+        sink = Sink(output_dir=d)
+    finally:
+        del os.environ["DRAVA_SINK_ARRAYS"]
+    sink.put_indexed([1, 0], {"x": np.ones((2, 2))})
+    sink.put_indexed([2], {})
+    sink.put_result("total", np.array([3.0]))
+    m = sink.close(3)
+    assert m["complete"] and m["arrays_saved"] is False
+    per_frame, results = load_outputs(d)
+    assert per_frame == {} and set(results) == {"total"}
+
+
+def test_frame_index_roundtrip_and_size_check():
+    data = np.random.default_rng(0).random((3, 4, 5)).astype(np.float32)
+    order = [7, 2, 2**40]
+    idx, out = unpack_frames([pack_frame(i, a.tobytes()) for i, a in zip(order, data)], (4, 5))
+    assert idx.tolist() == order and np.array_equal(out, data)
+    try:
+        unpack_frames([data[0].tobytes()], (4, 5))
+    except ValueError as exc:
+        assert "expected 88" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
 # --------------------------------------------------------------------------- #
 # oracle
 # --------------------------------------------------------------------------- #
@@ -112,6 +152,17 @@ def test_oracle_reports_shape_missing_nan_and_permutation():
     perm = {"x": ref["x"][[2, 0, 1]]}
     assert not oracle.compare(perm, ref, {"mode": "exact"})["pass"]
     assert oracle.compare(perm, ref, {"mode": "exact", "permutation_invariant": True})["pass"]
+
+
+def test_oracle_per_output_overrides():
+    ref = {"a": np.zeros(3), "b": np.zeros(3)}
+    out = {"a": ref["a"], "b": ref["b"] + 0.1}
+    spec = {"mode": "allclose", "rtol": 0, "atol": 0.01}
+    assert not oracle.compare(out, ref, spec)["pass"]
+    assert oracle.compare(out, ref, {**spec, "per_output": {"b": {"atol": 0.2}}})["pass"]
+    assert not oracle.compare(out, ref, {**spec, "per_output": {"c": {"atol": 1}}})["pass"]
+    ref, out = ({f"result:{k}": v for k, v in d.items()} for d in (ref, out))
+    assert oracle.compare(out, ref, {**spec, "per_output": {"b": {"atol": 0.2}}})["pass"]
 
 
 def _write_outputs(noise: float) -> Path:

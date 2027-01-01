@@ -103,70 +103,53 @@ def test_ptychonn_wire_roundtrip_is_lossless():
     assert np.array_equal(out["pred_phi"], phi)
 
 
-def _ptychonn_assemble(order, n_frames=100, batch=8, seed=2):
-    """Encode batches, deliver in `order`, return the stitched reconstruction."""
-    schema, stage2 = _load_ptychonn_modules()
-    _, _, batches = _make_batches(n_frames, batch, seed=seed)
-    payloads = [
+def _ptychonn_payloads(schema, n_frames, batch, seed):
+    """Stage-1 messages whose frames are out of order within and across messages."""
+    amp, phi, _ = _make_batches(n_frames, batch, seed=seed)
+    perm = np.random.default_rng(seed).permutation(n_frames)
+    chunks = [perm[i:i + batch] for i in range(0, n_frames, batch)]
+    return amp, [
         schema.encode_stage1_prediction(
-            job_id=7, start=s, end=e, n_total=n_frames, pred_amp=a, pred_phi=p)
-        for (s, e, a, p) in batches
+            job_id=7, start=c.min(), end=c.max() + 1, n_total=0,
+            pred_amp=amp[c], pred_phi=phi[c], indices=c)
+        for c in chunks
     ]
-    acc = stage2.Stage2Accumulator()
-    for i in order:
-        acc.consume([payloads[i]], base_index=batches[i][0])
-    used = int(np.floor(np.sqrt(n_frames))) ** 2
-    return stage2.stitch_component(acc.amp_pred_all[:used],
-                                   tst_side=int(np.sqrt(used)))
 
 
-def test_ptychonn_stitch_order_independent():
-    n = len(_make_batches(100, 8, seed=2)[2])
-    in_order = _ptychonn_assemble(list(range(n)))
-    shuffled_ix = list(range(n))
-    random.Random(123).shuffle(shuffled_ix)
-    shuffled = _ptychonn_assemble(shuffled_ix)
-    assert np.array_equal(in_order, shuffled), \
-        "PtychoNN stitched reconstruction differs when batches arrive out of order"
-
-
-def test_ptychonn_stitch_multithreaded_matches_serial():
-    schema, stage2 = _load_ptychonn_modules()
-    n_frames, batch = 100, 8
-    _, _, batches = _make_batches(n_frames, batch, seed=2)
-    payloads = [
-        schema.encode_stage1_prediction(
-            job_id=7, start=s, end=e, n_total=n_frames, pred_amp=a, pred_phi=p)
-        for (s, e, a, p) in batches
-    ]
-    # Serial reference
-    serial = _ptychonn_assemble(list(range(len(batches))))
-
-    # Concurrent: multiple threads consume disjoint position ranges. Each writes
-    # to its own slice (as the runtime guarantees via base_index), so no lock is
-    # needed — this is exactly the stateless-callback property under test.
-    acc = stage2.Stage2Accumulator()
-    acc._ensure_capacity(n_frames)
-
-    def worker(idxs):
-        for i in idxs:
-            acc.consume([payloads[i]], base_index=batches[i][0])
-
-    idxs = list(range(len(batches)))
-    random.Random(9).shuffle(idxs)
-    nthreads = 8
-    chunks = [idxs[k::nthreads] for k in range(nthreads)]
-    threads = [threading.Thread(target=worker, args=(c,)) for c in chunks]
+def _ptychonn_assemble(payload_lists, n_frames=100):
+    """Run stage 2 on the messages, one thread per list; return its results."""
+    _, stage2 = _load_ptychonn_modules()  # fresh module, fresh sink
+    threads = [threading.Thread(target=lambda part=part: [stage2.func([p], 0) for p in part])
+               for part in payload_lists]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    stage2.reconstruct(stage2._sink, n_frames)
+    assert stage2._sink.manifest(n_frames)["complete"]
+    return stage2._sink
 
-    used = int(np.floor(np.sqrt(n_frames))) ** 2
-    concurrent = stage2.stitch_component(acc.amp_pred_all[:used],
-                                         tst_side=int(np.sqrt(used)))
-    assert np.array_equal(serial, concurrent), \
-        "PtychoNN reconstruction differs under multi-threaded assembly"
+
+def test_ptychonn_wire_carries_indices():
+    schema, _ = _load_ptychonn_modules()
+    amp, payloads = _ptychonn_payloads(schema, 16, 4, seed=1)
+    seen = []
+    for p in payloads:
+        out = schema.decode_stage1_prediction(p)
+        assert np.array_equal(out["pred_amp"], amp[out["indices"]])
+        seen += out["indices"]
+    assert sorted(seen) == list(range(16))
+
+
+def test_ptychonn_result_ignores_order_threads_and_redelivery():
+    schema, stage2 = _load_ptychonn_modules()
+    amp, payloads = _ptychonn_payloads(schema, 100, 8, seed=2)
+    want = stage2.stitch_component(amp, tst_side=10)
+    for lists in ([payloads], [payloads[::-1]], [payloads + payloads[:3]],
+                  [payloads[k::8] for k in range(8)]):
+        sink = _ptychonn_assemble(lists)
+        assert np.array_equal(sink.arrays(100)["amp"], amp)
+        assert np.array_equal(sink.results()["stitched_amp"], want)
 
 
 # --------------------------------------------------------------------------- #

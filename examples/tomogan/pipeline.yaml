@@ -19,7 +19,8 @@ stages:
       stream: FRAMES
       subject: frames.raw
       durable: drava_tomogan_stage1
-      fetch_batch: 16
+      # nats.c drops messages past 64 MB pending; frames are 4 MB.
+      fetch_batch: 8
       fetch_timeout_ms: 200
     egress:
       # Terminal stage: the app's on_end_of_stream hook handles EOS.

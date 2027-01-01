@@ -70,7 +70,8 @@ FRAME_BYTES = FRAME_HEIGHT * FRAME_WIDTH * 4
 
 DRAVA_INFER_BATCH = _get_int("DRAVA_INFER_BATCH", 16)
 LOG_EVERY = _get_int("DRAVA_LOG_EVERY", DRAVA_INFER_BATCH)
-SAVE_OUTPUT = _get_bool("DRAVA_TOMOGAN_SAVE_OUTPUT", True)
+# Under `drava-pipeline bench` the Sink saves the results instead.
+SAVE_OUTPUT = _get_bool("DRAVA_TOMOGAN_SAVE_OUTPUT", not os.getenv("DRAVA_OUTPUT_DIR"))
 
 
 def save2img(image, path):

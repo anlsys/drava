@@ -1,3 +1,6 @@
+import os
+import sys
+
 import drava
 import numpy as np
 import tensorflow as tf
@@ -11,6 +14,11 @@ from config import (
     WT_DIR,
 )
 from pipeline_schema import encode_stage1_prediction
+
+# Make the shared examples/common package importable without installation.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
+
+from drava_common.frame import unpack_frames  # noqa: E402
 
 
 def configure_gpu_memory_growth() -> None:
@@ -34,7 +42,7 @@ drava.log(drava.DRAVA_VERBOSE_INFO, f"Loaded model: {MODEL_PATH}")
 drava.log(drava.DRAVA_VERBOSE_INFO, f"Using model assets dir: {DATA_DIR}")
 
 FRAME_DTYPE = np.float32
-FRAME_BYTES = PATCH_SIDE * PATCH_SIDE * np.dtype(FRAME_DTYPE).itemsize
+FRAME_SHAPE = (PATCH_SIDE, PATCH_SIDE, 1)
 PUBLISH_CHUNK = 16
 
 
@@ -49,18 +57,10 @@ def func(frames, base_index) -> None:
     """Infer on a batch of raw diffraction patches and publish predictions.
 
     The runtime strips the EOS marker and forwards it downstream automatically
-    (egress.forward_eos in pipeline.yaml), and supplies base_index — the global
-    position of the first frame in this batch — so no shared counter is needed.
+    (egress.forward_eos in pipeline.yaml). Each payload carries its frame index.
     """
-    for raw in frames:
-        if len(raw) != FRAME_BYTES:
-            raise ValueError(f"payload mismatch: got {len(raw)} bytes, expected {FRAME_BYTES}")
-
     n = len(frames)
-    stacked = b"".join(frames)
-    tensor = np.frombuffer(stacked, dtype=FRAME_DTYPE).reshape(
-        (n, PATCH_SIDE, PATCH_SIDE, 1), order="C"
-    )
+    indices, tensor = unpack_frames(frames, FRAME_SHAPE, FRAME_DTYPE)
     pred_amp, pred_phi = model.predict(tensor, verbose=0)
     pred_amp_3d = pred_amp[..., 0]
     pred_phi_3d = pred_phi[..., 0]
@@ -69,11 +69,12 @@ def func(frames, base_index) -> None:
         end = min(off + PUBLISH_CHUNK, n)
         payload = encode_stage1_prediction(
             job_id=STAGE1_JOB_ID,
-            start=base_index + off,
-            end=base_index + end,
+            start=int(indices[off:end].min()),
+            end=int(indices[off:end].max()) + 1,
             n_total=0,
             pred_amp=pred_amp_3d[off:end],
             pred_phi=pred_phi_3d[off:end],
+            indices=indices[off:end],
         )
         rc = drava.publish_py(payload)
         if rc != drava.DRAVA_SUCCESS:

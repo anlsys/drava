@@ -50,6 +50,7 @@ class BenchOptions:
     nats_command: str = "nats-server"
     python: str = sys.executable
     startup_retries: int = 3
+    oracle: Optional[str] = None   # reference outputs; relative paths are from app_dir
 
 
 class BenchError(RuntimeError):
@@ -206,6 +207,33 @@ def link_counts(stage_names: list[str], records: dict) -> list[dict]:
     return out
 
 
+def oracle_reference(app: Path, ref: str) -> Path:
+    """The reference dir or file, checked before anything is started."""
+    path = app / Path(ref).expanduser()
+    if not (path / "outputs.npz" if path.is_dir() else path).is_file():
+        raise BenchError(f"--oracle: no reference at {path}; make it with the app's reference.py")
+    return path
+
+
+def grade(app: Path, run_dir: Path, ref: Path) -> dict:
+    """Compare the run's outputs with the reference, using task.yaml's ``oracle:`` block."""
+    from .oracle import compare_files
+
+    task = app / "task.yaml"
+    spec = dict(load_yaml(task).get("oracle") or {}) if task.is_file() else {}
+    outputs = run_dir / "outputs" / "outputs.npz"
+    if not outputs.is_file():
+        return {"pass": False, "mode": spec.get("mode"), "per_output": {}, "reference_path": str(ref),
+                "errors": ["the run wrote no outputs.npz (the last stage must use Sink)"]}
+    return compare_files(outputs, ref, spec)
+
+
+def oracle_error(report: dict) -> str:
+    bad = [f"{k}: {r.get('reason') or 'max_abs_err=%.3g' % r.get('max_abs_err', float('nan'))}"
+           for k, r in report["per_output"].items() if not r["passed"]]
+    return "oracle failed: " + "; ".join([*report["errors"], *bad])
+
+
 def build_result(*, status: str, error: Optional[str], cfg: dict, run_dir: Path,
                  stage_names: list[str], records: dict, publisher: Optional[dict],
                  first_frame_t: Optional[float], done_t: Optional[float], wall_s: float,
@@ -316,6 +344,7 @@ def run_bench(opts: BenchOptions) -> dict:
     cfg_path = Path(opts.config).resolve() if opts.config else app / "pipeline.yaml"
     run_dir = Path(opts.run_dir).resolve() if opts.run_dir else \
         app / RUNS_DIRNAME / dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    ref = oracle_reference(app, opts.oracle) if opts.oracle else None
     run_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.monotonic()
 
@@ -356,6 +385,10 @@ def run_bench(opts: BenchOptions) -> dict:
         result["error"] = (f"frames lost: published={result['frames_published']} "
                            f"{first}_rx={records.get(first, {}).get('rx_items')} links={result['links']}"
                            + (f" outputs_complete={manifest.get('complete')}" if manifest else ""))
+    if ref is not None and status == "ok":
+        result["oracle"] = grade(app, run_dir, ref)
+        if result["status"] == "ok" and not result["oracle"]["pass"]:
+            result["status"], result["error"] = "fail", oracle_error(result["oracle"])
     (run_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
@@ -399,7 +432,7 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
         else:
             if _port_open(host, port):
                 raise BenchError(f"port {port} is in use (another nats-server?); stop it or pass --reuse-nats")
-            tmpl = app / "nats.conf"
+            tmpl = next((app / n for n in ("nats.conf", "config.nats") if (app / n).is_file()), app / "nats.conf")
             conf = run_dir / "nats.conf"
             conf.write_text(nats_config_text(tmpl.read_text(encoding="utf-8") if tmpl.is_file() else None,
                                              port, run_dir / "nats-store"), encoding="utf-8")
@@ -411,6 +444,7 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
         base_env = {**DEFAULT_ENV, **os.environ, **opts.env}
         base_env["DRAVA_STAGE_CONFIG"] = str(run_cfg)
         base_env["DRAVA_OUTPUT_DIR"] = str(run_dir / "outputs")
+        base_env["DRAVA_SINK_ARRAYS"] = "1" if opts.oracle else "0"
 
         ready: dict[str, threading.Event] = {s: threading.Event() for s in stage_names}
         for stage in reversed(stage_names):
@@ -509,4 +543,6 @@ def summary(result: dict) -> str:
         o = result["outputs"]
         lines.append(f"    outputs: {o['frames_received']}/{o['frames_expected']} frames, "
                      f"duplicates={o['duplicates']}")
+    if result.get("oracle"):
+        lines.append(f"    oracle: PASS against {result['oracle']['reference_path']}")
     return "\n".join(lines)

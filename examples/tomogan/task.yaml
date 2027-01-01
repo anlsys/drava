@@ -1,0 +1,6 @@
+# 3x the largest difference the original model shows on an A100 when only its
+# batch size changes (1 to 16). Pixel values go up to about 277.
+oracle:
+  mode: allclose
+  rtol: 0
+  atol: 0.4

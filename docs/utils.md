@@ -112,6 +112,19 @@ and should load modules and the venv and put `nats-server` on `PATH`.
 bench never runs on a login node (a host with `login` in its name). With plain
 `ssh:HOST` it checks the host first and refuses if it is one.
 
+### Checking the output
+
+`--oracle REF` compares the run's outputs with a reference made by the app's
+`reference.py` (see [checking-apps.md](checking-apps.md#oracle)), using the
+`oracle:` block in the app's `task.yaml`. The report goes into `result.json`
+and pass/fail into the ledger. A mismatch fails the run. `REF` is relative to
+the app dir on the machine that runs the pipeline.
+
+Writing the per-frame outputs is part of the last stage's finish, so it counts
+in `e2e_s` (`outputs.write_s` says how long it took). Without `--oracle` only
+whole-stream results and the manifest are written, so time runs without it.
+With `ssh:HOST`, `outputs.npz` stays on the remote machine.
+
 ### Ledger and budget
 
 Every run, including each `tune` run, adds one line to the ledger,
