@@ -436,7 +436,9 @@ def _attempt(opts: BenchOptions, app: Path, cfg_path: Path, run_dir: Path) -> di
             if marks["first_frame"] is None and "first frame at" in line:
                 marks["first_frame"] = time.monotonic()
 
-        pub_env = dict(base_env, DRAVA_PUBLISHER_METRICS_FILE=str(run_dir / "publisher.json"))
+        # Unbuffered: e2e_s starts when the "first frame at" line arrives, and a
+        # buffered pipe would hold it until the publisher exits.
+        pub_env = dict(base_env, PYTHONUNBUFFERED="1", DRAVA_PUBLISHER_METRICS_FILE=str(run_dir / "publisher.json"))
         pub = _Proc("publisher", opts.publisher or default_publisher_cmd(app, opts.python),
                     app, pub_env, run_dir / "publisher.log", on_pub)
         procs.append(pub)
