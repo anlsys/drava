@@ -28,7 +28,8 @@ Correct is not done when the task asks for speed. Change one thing per run and k
 
 1. `runtime.threads`: 4, then 8. With 2, only one callback runs at a time.
 2. `callback_batch`: half and double. Keep `fetch_batch` x message size under 64 MB.
-3. The code: how the model is called, copies, work after the last frame. `stage_s` in the
+3. The model's batch size, in the code.
+4. The rest of the code: new batch shapes that get compiled during the run, how the model is called, copies, work after the last frame. `stage_s` in the
    output is the time the stage was busy. If it is close to `e2e_s`, the stage is the limit,
    not the publisher.
 
@@ -61,6 +62,7 @@ anything, and change one thing at a time.
 | no EOS, timeout | a callback is stuck, `threads: 1`, or too much work after the last frame |
 | a name is missing from the outputs | the app saves it under another name, or as the wrong kind: per-frame with `put_indexed`, whole-stream (`result:NAME`) with `put_result` |
 | shape differs | an extra axis, or the wrong number of frames |
+| first batches take seconds, `slow_operation_alarm` in the log | the warm-up used another batch shape than the stream |
 | large error in every frame | preprocessing or dtype differs from the original |
 | large error in some frames | results placed in the wrong order |
 
