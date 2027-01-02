@@ -214,6 +214,8 @@ def _make_runner(args, source: str = "bench", budget=None):
     elif args.executor == "local":
         if args.remote_node:
             raise BenchError("--remote-node needs --executor ssh:HOST")
+        if os.getenv("DRAVA_REMOTE_ONLY", "") not in ("", "0"):
+            raise BenchError("runs on this machine are turned off (DRAVA_REMOTE_ONLY); pass --executor ssh:HOST")
 
         def once(sets, env, run_dir):
             run_dir = run_dir or getattr(args, "run_dir", "") or None

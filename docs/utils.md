@@ -109,6 +109,9 @@ are not copied, so rebuild there yourself. `--remote-setup` is sourced first
 and should load modules and the venv and put `nats-server` on `PATH`.
 `--no-sync` skips the copy if you keep the remote checkout up to date with git.
 
+With `DRAVA_REMOTE_ONLY=1`, bench and tune refuse to run on this machine. Agent
+sessions set it, so a forgotten `--executor` can't start a pipeline here.
+
 bench never runs on a login node (a host with `login` in its name). With plain
 `ssh:HOST` it checks the host first and refuses if it is one.
 

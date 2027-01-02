@@ -1,0 +1,4 @@
+oracle:
+  mode: allclose
+  rtol: 0
+  atol: 1.0e-9

@@ -142,6 +142,14 @@ def test_failed_runs_count_and_env_budget_applies():
     assert [r["status"] for r in ledger.read(path)] == ["fail"]
 
 
+def test_remote_only_refuses_local_runs_without_using_budget():
+    app = _app()
+    path = _tmp() / "session.jsonl"
+    with _env(DRAVA_LEDGER=str(path), DRAVA_REMOTE_ONLY="1"), _fake_run_bench(_ok()) as calls:
+        rc, _, err = _quiet(cli.main, ["bench", str(app)])
+    assert rc == 2 and "DRAVA_REMOTE_ONLY" in err and not calls and ledger.read(path) == []
+
+
 def test_cli_tune_stops_at_env_budget_and_logs_runs():
     app = _app()
     space = _tmp() / "space.yaml"

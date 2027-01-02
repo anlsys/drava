@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -32,17 +33,25 @@ PERMISSION = {"*": "allow", "external_directory": "deny", "webfetch": "deny", "w
               "task": "deny", "question": "deny", "doom_loop": "allow"}
 
 
-def make_workspace(work: Path, app: str, space: Path) -> None:
-    for item in [*COPY, app]:
-        src, dst = REPO / item, work / item
+def copy_items(items: list[str], dest: Path) -> None:
+    for item in items:
+        src, dst = REPO / item, dest / item
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dst, ignore=IGNORE)
         else:
             shutil.copy2(src, dst)
+
+
+def make_workspace(work: Path, app: str, space: Path) -> None:
+    copy_items([*COPY, app], work)
     shutil.copytree(REPO / "skills", work / ".opencode" / "skills")
     shutil.copy2(space, work / "space.yaml")
-    # Its own git root, so opencode does not pick up files from the folders above.
+    git_root(work)
+
+
+def git_root(work: Path) -> None:
+    """Its own git root, so opencode does not pick up files from the folders above."""
     git = ["git", "-C", str(work), "-c", "user.name=run_task", "-c", "user.email=run_task@localhost"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
@@ -63,6 +72,42 @@ A ytopt search (mode llm-ytopt only):
 The pipeline runs on a remote node; those flags take care of it. Do not reach the node
 any other way, and do not read or write anything outside this folder. Nobody is
 watching, so do not ask questions. Finish with DONE or NEED HUMAN as the skill says."""
+
+
+def provider_file(model: str) -> str | None:
+    """Config file with the model's provider, if the folder above this repo defines it.
+
+    opencode only reads that config from inside the folder, not from the clean copies.
+    It holds an API key, so it goes to a private temp file and not into OUT or the
+    environment. The caller deletes it.
+    """
+    top = REPO.parent
+    p = subprocess.run(["opencode", "debug", "config"], cwd=top, env={**os.environ, "PWD": str(top)},
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    name = model.split("/", 1)[0]
+    block = (json.loads(p.stdout).get("provider") or {}).get(name) if p.returncode == 0 else None
+    if not block:
+        return None
+    fd, path = tempfile.mkstemp(prefix="run_task_", suffix=".json", dir="/tmp")  # mode 0600
+    with os.fdopen(fd, "w") as f:
+        json.dump({"provider": {name: block}}, f)
+    return path
+
+
+def session_env(book: Path, budget: int, provider: str | None) -> dict:
+    env = dict(os.environ, DRAVA_LEDGER=str(book), DRAVA_BUDGET=str(budget), DRAVA_REMOTE_ONLY="1",
+               OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION, "share": "disabled"}),
+               OPENCODE_DISABLE_CLAUDE_CODE="1", OPENCODE_DISABLE_AUTOUPDATE="1",
+               OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS=str(60 * 60 * 1000))
+    if provider:
+        env["OPENCODE_CONFIG"] = provider
+    return env
+
+
+def save_transcript(out: Path, work: Path, session: str, env: dict) -> None:
+    with open(out / "transcript.json", "w", encoding="utf-8") as f:
+        subprocess.run(["opencode", "export", session], cwd=work, stdin=subprocess.DEVNULL, stdout=f,
+                       stderr=subprocess.DEVNULL, env={**env, "PWD": str(work)})
 
 
 def run_session(cmd: list[str], cwd: Path, env: dict, log: Path, timeout_s: float) -> tuple[int, bool]:
@@ -149,10 +194,16 @@ def main() -> int:
         print(out)
         return 0
 
-    env = dict(os.environ, DRAVA_LEDGER=str(book), DRAVA_BUDGET=str(a.budget),
-               OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION, "share": "disabled"}),
-               OPENCODE_DISABLE_CLAUDE_CODE="1", OPENCODE_DISABLE_AUTOUPDATE="1",
-               OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS=str(60 * 60 * 1000))
+    provider = provider_file(a.model)
+    env = session_env(book, a.budget, provider)
+    try:
+        return tune_session(a, out, work, log, book, prompt, env)
+    finally:
+        if provider:
+            os.unlink(provider)
+
+
+def tune_session(a, out: Path, work: Path, log: Path, book: Path, prompt: str, env: dict) -> int:
     base = ["opencode", "run", "--format", "json", "-m", a.model]
     if a.variant:
         base += ["--variant", a.variant]
@@ -172,9 +223,7 @@ def main() -> int:
 
     ev = read_events(log)
     if ev["session"]:
-        with open(out / "transcript.json", "w", encoding="utf-8") as f:
-            subprocess.run(["opencode", "export", ev["session"]], cwd=work, stdin=subprocess.DEVNULL, stdout=f,
-                           stderr=subprocess.DEVNULL, env={**env, "PWD": str(work)})
+        save_transcript(out, work, ev["session"], env)
     runs = ledger.read(book)
     bench_s = sum(r.get("wall_s") or 0 for r in runs)
     task = {"model": a.model, "variant": a.variant or None, "mode": a.mode, "seed": a.seed, "budget": a.budget,
