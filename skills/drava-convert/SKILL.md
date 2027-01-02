@@ -66,7 +66,7 @@ from drava_common.frame import unpack_frames
 
 def func(frames, base_index):
     indices, x = unpack_frames(frames, FRAME_SHAPE, np.float32)   # x: (len(frames), *FRAME_SHAPE)
-    y = model.predict(x, verbose=0)                               # the whole batch at once
+    y = model.predict(x, batch_size=len(x), verbose=0)            # the whole batch at once
     ...
 
 drava.run(func)
@@ -76,6 +76,8 @@ drava.run(func)
   older C++ library that Drava does not work with.
 - Load the model at import time and run it once on zeros before `drava.run`, so the
   first real batch is not slow. With TensorFlow, turn on GPU memory growth first.
+- Do not copy the original's batch size. Keras `predict` splits its input into pieces of
+  `batch_size` (32 by default) and each piece is a separate trip to the GPU.
 - `func` runs on several threads at once and may see a frame twice. Keep no state in it
   except a `Sink`.
 - Place results by `indices`. `base_index` is not a position.

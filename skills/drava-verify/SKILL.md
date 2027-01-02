@@ -17,10 +17,23 @@ Run the checks in this order and do not go on while one fails:
 4. The same with `--oracle REF`: compares the output with the original code's output. Use
    the number of frames REF was made with.
 5. Speed: `bench` again without `--oracle`, with more frames and `publisher.rate_hz=0`.
-   Compare `e2e_s`.
+   Compare `e2e_s`. See below.
 
 `./drava-pipeline status APP` shows which checks pass and whether they are out of date.
 After any change to the app, run `bench --oracle` again.
+
+## Speed
+
+Correct is not done when the task asks for speed. Change one thing per run and keep what helps:
+
+1. `runtime.threads`: 4, then 8. With 2, only one callback runs at a time.
+2. `callback_batch`: half and double. Keep `fetch_batch` x message size under 64 MB.
+3. The code: how the model is called, copies, work after the last frame. `stage_s` in the
+   output is the time the stage was busy. If it is close to `e2e_s`, the stage is the limit,
+   not the publisher.
+
+Stop when two changes in a row gain less than 5%. Write the best settings into
+`pipeline.yaml`, then run `bench --oracle` again.
 
 ## The reference
 
