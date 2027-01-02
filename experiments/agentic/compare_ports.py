@@ -56,7 +56,7 @@ def tables(sessions, out: Path):
         w.writeheader()
         w.writerows({k: " ".join(f"{x:.3f}" if isinstance(x, float) else str(x) for x in v) if isinstance(v, list) else v
                      for k, v in s.items()} for s in sessions)
-    rows = ["| App | Model | Trials | Pass, no hint | Pass, one hint | Time / ours | Bench runs | Agent time (min) "
+    rows = ["| App | Model | Trials | Pass, no hint | Pass, at most one hint | Time / ours | Bench runs | Agent time (min) "
             "| Tokens (M) | Output tokens (k) | Cost (USD) |", "|---" * 11 + "|"]
     for app, label in APPS.items():
         for model, (name, *_) in MODELS.items():
@@ -82,7 +82,7 @@ def figure(sessions, out: Path):
         ours = mean(x for s in g for x in s["ours_s"])
         ax.axhspan(0, 1.1 * ours, color="#f0f0f0", lw=0)
         ax.axhline(ours, color="#666666", lw=1.2, ls=(0, (5, 2)))
-        x, ticks = 0, []
+        x, ticks, gap = 0, [], 0
         for model, (name, color, marker) in MODELS.items():
             mine = [s for s in g if s["model"] == model]
             for s in mine:
@@ -90,11 +90,12 @@ def figure(sessions, out: Path):
                         label=name if s is mine[0] else None)
                 ticks.append((x, s["trial"].lstrip("t")))
                 x += 1
+            gap = gap or x - 0.2
             x += 0.6
         ax.set_xticks([t[0] for t in ticks], [t[1] for t in ticks])
         ax.set_xlim(-0.6, x - 1)
         ax.set_ylim(0, 1.15 * max([1.1 * ours, *(v for s in g for v in s["port_s"])]))
-        ax.annotate("our port", (x - 1, ours), xytext=(-2, 2), textcoords="offset points", ha="right",
+        ax.annotate("our port", (gap, ours), xytext=(0, 2), textcoords="offset points", ha="center",
                     va="bottom", color="#666666", fontsize=8)
         ax.set_title(APPS[app], fontsize=9, loc="left")
         ax.set_xlabel("Trial")

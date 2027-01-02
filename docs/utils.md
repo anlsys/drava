@@ -249,6 +249,17 @@ python experiments/agentic/run_task.py --model anthropic/claude-opus-5-5 \
 policy and writes a table. `DIR` holds one folder per search, named like
 `ytopt_s1` or `llm_s1`.
 
+`skills/drava-convert` and `skills/drava-verify` tell an agent how to port a plain
+inference script and how to check the port. `experiments/agentic/convert_task.py`
+runs one such session from a script in `experiments/agentic/originals/`, with our
+port and the git history left out of the copy. It then grades the port: validate,
+lint, the oracle on two frame counts, and three timed runs next to our port. A
+port that fails gets the grader's message once as a hint. `convert_task.py --help`
+lists the flags.
+
+`experiments/agentic/compare_ports.py DIR --out OUT` writes the table, the figure
+and a list of tool calls that name something outside the session folder.
+
 ## Tests
 
 Pure-Python tests for the shared library and this CLI run anywhere (no runtime
