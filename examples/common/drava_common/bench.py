@@ -35,6 +35,7 @@ _LOGIN_RE = re.compile(r"login", re.I)
 # Readiness is the runtime's "JetStream ready:" INFO line, printed only at
 # xkrt verbosity >= 3. 4 matches benchmark_two_stages.py.
 DEFAULT_ENV = {"XKAAPI_VERBOSE": "4"}
+NATS_PENDING_BYTES = 64 * 2**20
 
 
 @dataclass
@@ -211,6 +212,19 @@ def link_counts(stage_names: list[str], records: dict) -> list[dict]:
         if "tx_msgs" in ra and "rx_items" in rb:
             # tx_msgs counts the forwarded EOS marker; rx_items does not.
             out.append({"from": a, "to": b, "sent": int(ra["tx_msgs"]) - 1, "received": int(rb["rx_items"])})
+    return out
+
+
+def fetch_overflow(cfg: dict, records: dict) -> list[str]:
+    """Stages whose fetches can hold more than nats.c keeps pending; the rest is dropped."""
+    out = []
+    for stage in cfg.get("stages") or []:
+        rec, n = records.get(stage.get("name")) or {}, (stage.get("ingress") or {}).get("fetch_batch")
+        if n and rec.get("rx_items") and rec.get("rx_bytes"):
+            size = rec["rx_bytes"] / rec["rx_items"]
+            if int(n) * size >= NATS_PENDING_BYTES:
+                out.append(f"{stage['name']}: fetch_batch {n} x {size / 2**20:.2f} MB per message is over the "
+                           f"64 MB NATS keeps, so messages are dropped; lower fetch_batch")
     return out
 
 
@@ -452,7 +466,8 @@ def run_bench(opts: BenchOptions) -> dict:
         result["status"] = "fail"
         result["error"] = (f"frames lost: published={result['frames_published']} "
                            f"{first}_rx={records.get(first, {}).get('rx_items')} links={result['links']}"
-                           + (f" outputs_complete={manifest.get('complete')}" if manifest else ""))
+                           + (f" outputs_complete={manifest.get('complete')}" if manifest else "")
+                           + "".join(f"\n    {x}" for x in fetch_overflow(a["cfg"], records)))
     if ref is not None and status == "ok":
         result["oracle"] = grade(app, run_dir, ref)
         if result["status"] == "ok" and not result["oracle"]["pass"]:

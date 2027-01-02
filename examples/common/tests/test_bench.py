@@ -440,6 +440,14 @@ def test_cli_forwards_bench_flags_and_rejects_unknown_executor():
         assert bad.func(bad) == 2
 
 
+def test_fetch_overflow_names_the_stage():
+    cfg = {"stages": [{"name": "stage1", "ingress": {"fetch_batch": 16}}]}
+    frames = {"stage1": {"rx_items": 2, "rx_bytes": 2 * (4 * 2**20 + 16)}}
+    assert "fetch_batch 16 x 4.00 MB" in bench.fetch_overflow(cfg, frames)[0]
+    cfg["stages"][0]["ingress"]["fetch_batch"] = 8
+    assert bench.fetch_overflow(cfg, frames) == [] and bench.fetch_overflow(cfg, {}) == []
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

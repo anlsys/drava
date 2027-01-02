@@ -149,7 +149,7 @@ stages:
 
 - The last stage has `forward_eos: false`. Every other stage's `egress` equals the next
   stage's `ingress`.
-- `fetch_batch` x message size must stay under 64 MB, or messages are lost.
+- `fetch_batch` x message size must stay under 64 MB, or messages are lost. For 4 MB frames that is at most 15.
 - Large frames need a small `callback_batch`: the whole batch goes to the model at once.
 
 Then check the port with `drava-verify`.
