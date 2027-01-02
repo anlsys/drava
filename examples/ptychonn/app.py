@@ -18,6 +18,7 @@ from pipeline_schema import encode_stage1_prediction
 # Make the shared examples/common package importable without installation.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
+from drava_common.config import load_pipeline_config  # noqa: E402
 from drava_common.frame import publish_times, unpack_frames  # noqa: E402
 from drava_common.latency import now  # noqa: E402
 
@@ -45,12 +46,13 @@ drava.log(drava.DRAVA_VERBOSE_INFO, f"Using model assets dir: {DATA_DIR}")
 FRAME_DTYPE = np.float32
 FRAME_SHAPE = (PATCH_SIDE, PATCH_SIDE, 1)
 PUBLISH_CHUNK = 16
+MODEL_BATCH = DRAVA_INFER_BATCH or load_pipeline_config().stage("stage1").callback_batch or 256
 
 
-def warmup_model(runs: int = 2, batch_size: int = DRAVA_INFER_BATCH) -> None:
+def warmup_model(runs: int = 2, batch_size: int = MODEL_BATCH) -> None:
     dummy = np.zeros((batch_size, PATCH_SIDE, PATCH_SIDE, 1), dtype=FRAME_DTYPE)
     for _ in range(runs):
-        model.predict(dummy, verbose=0)
+        model.predict(dummy, batch_size=batch_size, verbose=0)
     drava.log(drava.DRAVA_VERBOSE_INFO, f"Warmup done: runs={runs}, batch={batch_size}")
 
 
@@ -64,9 +66,13 @@ def func(frames, base_index) -> None:
     n = len(frames)
     published = publish_times(frames).tolist()
     indices, tensor = unpack_frames(frames, FRAME_SHAPE, FRAME_DTYPE)
-    pred_amp, pred_phi = model.predict(tensor, verbose=0)
-    pred_amp_3d = pred_amp[..., 0]
-    pred_phi_3d = pred_phi[..., 0]
+    # A new batch shape makes the model compile during the stream.
+    if n % MODEL_BATCH:
+        pad = np.zeros((-n % MODEL_BATCH, *FRAME_SHAPE), dtype=FRAME_DTYPE)
+        tensor = np.concatenate([tensor, pad])
+    pred_amp, pred_phi = model.predict(tensor, batch_size=MODEL_BATCH, verbose=0)
+    pred_amp_3d = pred_amp[:n, ..., 0]
+    pred_phi_3d = pred_phi[:n, ..., 0]
 
     for off in range(0, n, PUBLISH_CHUNK):
         end = min(off + PUBLISH_CHUNK, n)
