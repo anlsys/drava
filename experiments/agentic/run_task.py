@@ -68,7 +68,8 @@ watching, so do not ask questions. Finish with DONE or NEED HUMAN as the skill s
 def run_session(cmd: list[str], cwd: Path, env: dict, log: Path, timeout_s: float) -> tuple[int, bool]:
     """Append opencode's events to log. Returns (exit code, timed out)."""
     with open(log, "a", encoding="utf-8") as f:
-        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=f,
+        # opencode takes its folder from PWD, not from the real working directory.
+        p = subprocess.Popen(cmd, cwd=cwd, env={**env, "PWD": str(cwd)}, stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                              start_new_session=True)
         late = threading.Event()
 
@@ -173,7 +174,7 @@ def main() -> int:
     if ev["session"]:
         with open(out / "transcript.json", "w", encoding="utf-8") as f:
             subprocess.run(["opencode", "export", ev["session"]], cwd=work, stdin=subprocess.DEVNULL, stdout=f,
-                           stderr=subprocess.DEVNULL, env=env)
+                           stderr=subprocess.DEVNULL, env={**env, "PWD": str(work)})
     runs = ledger.read(book)
     bench_s = sum(r.get("wall_s") or 0 for r in runs)
     task = {"model": a.model, "variant": a.variant or None, "mode": a.mode, "seed": a.seed, "budget": a.budget,

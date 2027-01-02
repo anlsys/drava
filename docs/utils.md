@@ -242,6 +242,10 @@ python experiments/agentic/run_task.py --model anthropic/claude-opus-5-5 \
     --mode llm --budget 64 --out OUT --bench-args "--executor ssh:jlse ..."
 ```
 
+`experiments/agentic/compare_policies.py DIR` plots the best result so far per
+policy and writes a table. `DIR` holds one folder per search, named like
+`ytopt_s1` or `llm_s1`.
+
 ## Tests
 
 Pure-Python tests for the shared library and this CLI run anywhere (no runtime
