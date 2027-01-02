@@ -309,6 +309,13 @@ def validate_pipeline(cfg: PipelineConfig) -> list[str]:
     for i, s in enumerate(cfg.stages):
         is_last = i == len(cfg.stages) - 1
 
+        # The only thread runs the fetch loop, so spawned callbacks never start.
+        if is_nats and s.threads == 1 and s.runtime.get("callback_serialize") is False:
+            raise PipelineConfigError(
+                f"{cfg.path}: stage '{s.name}' hangs with threads: 1 and callback_serialize: false; "
+                f"use 2 or more threads."
+            )
+
         if is_nats and not is_last:
             nxt = cfg.stages[i + 1]
             e_stream = s.egress.get("stream")

@@ -152,6 +152,13 @@ def test_broken_wiring_is_error_with_hint():
     assert any("broken wiring" in e["message"] and e["hint"] for e in r["errors"]), r
 
 
+def test_one_thread_with_parallel_callbacks_is_error():
+    one = GOOD.replace("threads: 4", "threads: 1")
+    assert validate_report(_write(one))["ok"]  # serialized callbacks run on the fetch thread
+    bad = validate_report(_write(one.replace("callback_batch: 256", "callback_serialize: false")))
+    assert not bad["ok"] and "hangs" in bad["errors"][0]["message"]
+
+
 def test_missing_file_is_error_not_exception():
     r = validate_report(_REPO_TMP / "does_not_exist.yaml")
     assert not r["ok"] and "not found" in r["errors"][0]["message"]

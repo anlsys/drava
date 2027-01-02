@@ -21,7 +21,7 @@ Do not edit `pipeline.yaml` to try something. Pass it to `bench`:
 | Setting | Effect |
 |---|---|
 | `publisher.rate_hz` | Frames sent per second. 0 means as fast as possible |
-| `stages.S.runtime.threads` | Threads of the stage. One runs the fetch loop, so use 2 or more; 1 hangs |
+| `stages.S.runtime.threads` | Threads of the stage. One runs the fetch loop, so use 2 or more; 1 hangs with `callback_serialize: false` |
 | `stages.S.runtime.callback_batch` | Messages per callback. A batch is dispatched when it is full or at the end of the stream |
 | `stages.S.ingress.fetch_batch` | Messages asked for per fetch. Keep `fetch_batch` x message size under 64 MB or messages are lost |
 | `stages.S.ingress.fetch_timeout_ms` | How long one fetch waits for messages |
